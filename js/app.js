@@ -33,6 +33,7 @@
     dpiSelect: document.getElementById("dpiSelect"),
     fontSelect: document.getElementById("fontSelect"),
     fontSizeSelect: document.getElementById("fontSizeSelect"),
+    alignSelect: document.getElementById("alignSelect"),
     detectTablesToggle: document.getElementById("detectTablesToggle"),
     removeRedStampToggle: document.getElementById("removeRedStampToggle"),
     viSpellFixToggle: document.getElementById("viSpellFixToggle"),
@@ -312,6 +313,13 @@
       titleWrap.appendChild(orientBadge);
     }
 
+    if (typeof page.detectedPageNumber === "number") {
+      const numBadge = document.createElement("span");
+      numBadge.className = "orient-badge";
+      numBadge.textContent = `Số trang: ${page.detectedPageNumber}`;
+      titleWrap.appendChild(numBadge);
+    }
+
     if (page.method === "ocr" && typeof page.confidence === "number") {
       const conf = document.createElement("span");
       conf.className = "confidence-tag";
@@ -548,7 +556,8 @@
       const blob = await window.DocxBuilder.generateDocxBlob(state.pages, {
         title: baseName,
         fontFamily: el.fontSelect.value,
-        fontSizePt: Number(el.fontSizeSelect.value) || 12,
+        fontSizePt: Number(el.fontSizeSelect.value) || 14,
+        bodyAlignment: el.alignSelect.value || "justify",
         pageBreak: el.pageBreakToggle.checked,
         includeImage: el.includeImageToggle.checked,
       });

@@ -752,6 +752,7 @@
       if (w.length < 2) continue;
 
       if (/[/\\@]|^[0-9]+[%.,:/-][0-9A-Za-zÀ-ỹ/-]*$|^[A-Z0-9-]+$/.test(w)) continue;
+      if (/^\d+(?:[.,]\d+)?(?:cm|mm|dm|km|m|kg|g|mg|ml|l|pt|px|em|rem|kb|mb|gb|tb|hz|ghz|v|w|kw|h|s|ms)$/i.test(w)) continue;
       if (/\.(vn|com|org|net|gov|edu)\b/i.test(w)) continue;
 
       const hasMidDigitOrSymbol =
@@ -878,9 +879,9 @@
       const centerOffset = Math.abs((minX + maxX) / 2 - pageWidth / 2);
 
       let alignment = "left";
-      if (lineWidth < pageWidth * 0.72 && centerOffset < pageWidth * 0.06 && minX > pageWidth * 0.14) {
+      if (lineWidth < pageWidth * 0.65 && centerOffset < pageWidth * 0.045 && minX > pageWidth * 0.2) {
         alignment = "center";
-      } else if (lineWidth < pageWidth * 0.55 && minX > pageWidth * 0.45) {
+      } else if (lineWidth < pageWidth * 0.5 && minX > pageWidth * 0.5) {
         alignment = "right";
       }
 
@@ -1100,7 +1101,11 @@
                 grp.reduce((s, l) => s + (l.bbox ? l.bbox.y1 - l.bbox.y0 : medianLineHeight), 0) /
                 grp.length;
 
-              if (boxWidth < canvasWidth * 0.72 && Math.abs(boxCenter - canvasWidth / 2) < canvasWidth * 0.08) {
+              if (
+                boxWidth < canvasWidth * 0.65 &&
+                firstBbox.x0 > canvasWidth * 0.2 &&
+                Math.abs(boxCenter - canvasWidth / 2) < canvasWidth * 0.05
+              ) {
                 alignment = "center";
               }
 
@@ -1424,6 +1429,82 @@
   }
 
   /**
+   * Fallback detector for an isolated top-center printed page number on scanned pages
+   * when Tesseract full-page PSM 3 skips a small standalone digit in the top header margin.
+   */
+  async function detectTopCenterPageNumberFromCanvas(worker, ocrCanvas) {
+    const W = ocrCanvas.width;
+    const H = ocrCanvas.height;
+    if (W < 300 || H < 400) return null;
+
+    const rx = Math.floor(W * 0.36);
+    const rw = Math.floor(W * 0.28);
+    const rh = Math.floor(H * 0.085);
+    const topCrop = cropCanvasWithPadding(ocrCanvas, rx, 2, rw, rh, 6, 1.0, false);
+
+    // Verify ink in the top-center zone is compact (a small page number, not a wide title line)
+    const ctx = topCrop.getContext("2d", { willReadFrequently: true });
+    const d = ctx.getImageData(0, 0, topCrop.width, topCrop.height).data;
+    let minX = topCrop.width, maxX = -1, minY = topCrop.height, maxY = -1, darkPx = 0;
+    for (let y = 0; y < topCrop.height; y++) {
+      for (let x = 0; x < topCrop.width; x++) {
+        const i = (y * topCrop.width + x) * 4;
+        if (d[i] < 190) {
+          darkPx++;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    if (darkPx < 15 || maxX < minX) return null;
+    const inkW = maxX - minX + 1;
+    const inkH = maxY - minY + 1;
+    if (inkW > W * 0.09 || inkH > H * 0.045 || inkH < 8) return null;
+
+    const digitCanvas = trimCanvasToInk(topCrop, 26, 1.8);
+    await worker.setParameters({ tessedit_pageseg_mode: "7", tessedit_char_whitelist: "0123456789" });
+    const { data } = await worker.recognize(digitCanvas);
+    await worker.setParameters({ tessedit_pageseg_mode: "3", tessedit_char_whitelist: "" });
+
+    const digits = String(data.text || "").replace(/[^0-9]/g, "").trim();
+    const conf = typeof data.confidence === "number" ? data.confidence : 0;
+    if (/^\d{1,3}$/.test(digits) && conf >= 65) {
+      const n = parseInt(digits, 10);
+      if (n >= 1 && n <= 999) return n;
+    }
+    return null;
+  }
+
+  /**
+   * Detect a standalone printed page number at the top of a PDF page (e.g. "2", "3", "- 4 -")
+   * and strip it from body paragraphs so Word can place it cleanly in the top-center Header
+   * (supporting non-continuous numbering when multiple documents are merged in 1 PDF).
+   */
+  function extractTopPageNumber(paragraphs) {
+    if (!Array.isArray(paragraphs) || paragraphs.length === 0) {
+      return { detectedPageNumber: null, remainingParagraphs: paragraphs || [] };
+    }
+
+    const first = paragraphs[0];
+    const firstText = String(first?.text || "").trim();
+    const match = firstText.match(/^[-–—]?\s*(\d{1,3})\s*[-–—]?$/);
+    if (match) {
+      const num = parseInt(match[1], 10);
+      if (num >= 1 && num <= 999) {
+        return {
+          detectedPageNumber: num,
+          remainingParagraphs: paragraphs.slice(1),
+        };
+      }
+    }
+
+    return { detectedPageNumber: null, remainingParagraphs: paragraphs };
+  }
+
+  /**
    * Main conversion pipeline (100% local in browser — free & unlimited)
    */
   async function convertPdfPages(pdfDoc, options, callbacks) {
@@ -1502,19 +1583,22 @@
       let pageResult;
 
       if (!useOcr && digitalResult) {
+        const topNum = extractTopPageNumber(digitalResult.paragraphs);
+        const cleanRawText = topNum.remainingParagraphs.map((p) => p.text).join("\n\n");
         pageResult = {
           pageNumber,
+          detectedPageNumber: topNum.detectedPageNumber,
           orientation,
           method: "text",
           methodNote: "",
           confidence: null,
           reviewWarnings: [],
-          paragraphs: digitalResult.paragraphs,
+          paragraphs: topNum.remainingParagraphs,
           headerParagraphs: [],
           footerParagraphs: [],
           table: null,
-          rawText: digitalResult.rawText,
-          editedText: digitalResult.rawText,
+          rawText: cleanRawText,
+          editedText: cleanRawText,
           isEdited: false,
           previewDataUrl,
           imageBytes,
@@ -1606,19 +1690,34 @@
             checkCancelled
           );
 
+          const topNum = extractTopPageNumber(tableRes.headerParagraphs);
+          let detectedNum = topNum.detectedPageNumber;
+          if (detectedNum === null) {
+            detectedNum = await detectTopCenterPageNumberFromCanvas(worker, ocrCanvas);
+            checkCancelled();
+          }
+          const cleanHeaderParagraphs = topNum.remainingParagraphs;
+          const tablePlain = tableRes.table.rows.map((r) => r.map((c) => c.replace(/\n/g, " ")).join(" | ")).join("\n");
+          const rawParts = [];
+          if (cleanHeaderParagraphs.length) rawParts.push(cleanHeaderParagraphs.map((p) => p.text).join("\n\n"));
+          if (tablePlain) rawParts.push(tablePlain);
+          if (tableRes.footerParagraphs.length) rawParts.push(tableRes.footerParagraphs.map((p) => p.text).join("\n\n"));
+          const cleanTableRaw = rawParts.join("\n\n");
+
           pageResult = {
             pageNumber,
+            detectedPageNumber: detectedNum,
             orientation,
             method: "ocr",
             methodNote: `Bảng ${numRows}×${numCols}`,
             confidence: tableRes.confidence,
             reviewWarnings: tableRes.reviewWarnings,
             paragraphs: [],
-            headerParagraphs: tableRes.headerParagraphs,
+            headerParagraphs: cleanHeaderParagraphs,
             footerParagraphs: tableRes.footerParagraphs,
             table: tableRes.table,
-            rawText: tableRes.rawText,
-            editedText: tableRes.rawText,
+            rawText: cleanTableRaw,
+            editedText: cleanTableRaw,
             isEdited: false,
             previewDataUrl,
             imageBytes,
@@ -1634,7 +1733,13 @@
           parsed.paragraphs.forEach((p) => {
             p.text = postProcessText(p.text, viSpellFix, false);
           });
-          const cleanedParagraphs = parsed.paragraphs.filter((p) => p.text);
+          const topNum = extractTopPageNumber(parsed.paragraphs.filter((p) => p.text));
+          let detectedNum = topNum.detectedPageNumber;
+          if (detectedNum === null) {
+            detectedNum = await detectTopCenterPageNumberFromCanvas(worker, ocrCanvas);
+            checkCancelled();
+          }
+          const cleanedParagraphs = topNum.remainingParagraphs;
           const cleanedRawText = cleanedParagraphs.map((p) => p.text).join("\n\n");
           const confidence = typeof data.confidence === "number" ? Math.round(data.confidence) : null;
           const reviewWarnings = collectReviewWarnings(data, cleanedRawText, expectVietnamese, {
@@ -1645,6 +1750,7 @@
 
           pageResult = {
             pageNumber,
+            detectedPageNumber: detectedNum,
             orientation,
             method: "ocr",
             methodNote: autoOcrReason ? "Tự động OCR lại" : "",

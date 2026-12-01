@@ -1,8 +1,13 @@
 /**
  * docx-builder.js
- * Generates clean, Word-compatible .docx files from extracted/OCR'd pages,
- * supporting mixed Portrait & Landscape A4 sections, structured paragraphs,
- * and native Microsoft Word tables with proportional column widths.
+ * Generates Microsoft Word (.docx) files following Vietnamese official document
+ * formatting (Nghị định 30/2020/NĐ-CP):
+ * - A4 Portrait margins: Top 2cm, Bottom 2cm, Left 3cm, Right 1.5cm
+ * - Default Font: Times New Roman, 14pt, Justified body (centered headings)
+ * - Top-center page numbers (blank on Page 1, "2" on Page 2) with automatic
+ *   non-continuous Word sections when a PDF contains multiple merged documents
+ * - Native Word Footnotes (FootnoteReferenceRun) for Ghi chú / Chú thích / (*) / [1] / [^note]
+ * - Native Word Tables & automatic Landscape A4 sections for wide tables
  */
 
 (function (global) {
@@ -13,7 +18,7 @@
     return String(str).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\uFFFE\uFFFF]/g, "");
   }
 
-  function mapAlignment(docx, align) {
+  function mapAlignment(docx, align, defaultBodyAlign) {
     switch (align) {
       case "center":
         return docx.AlignmentType.CENTER;
@@ -21,9 +26,17 @@
         return docx.AlignmentType.RIGHT;
       case "justify":
         return docx.AlignmentType.JUSTIFIED;
+      case "left":
+        return defaultBodyAlign;
       default:
-        return docx.AlignmentType.LEFT;
+        return defaultBodyAlign;
     }
+  }
+
+  function resolveDefaultBodyAlignment(docx, pref) {
+    if (pref === "center") return docx.AlignmentType.CENTER;
+    if (pref === "left") return docx.AlignmentType.LEFT;
+    return docx.AlignmentType.JUSTIFIED;
   }
 
   function mapHeading(docx, level) {
@@ -33,12 +46,176 @@
     return undefined;
   }
 
-  function buildParagraphsFromPlainText(docx, text, fontFamily, baseSizePt, emptyPlaceholder = true) {
+  /* -------------------- Footnote Extraction & Inline Parsing -------------------- */
+
+  function registerFootnote(docx, footnoteState, noteText, fontFamily) {
+    const clean = sanitizeXmlText(noteText).trim();
+    if (!clean) return null;
+    const id = footnoteState.nextId++;
+    footnoteState.map[id] = {
+      children: [
+        new docx.Paragraph({
+          alignment: docx.AlignmentType.JUSTIFIED,
+          spacing: { after: 60, line: 240 },
+          children: [
+            new docx.TextRun({
+              text: " " + clean,
+              font: fontFamily,
+              size: 20, // 10pt standard Word footnote size
+            }),
+          ],
+        }),
+      ],
+    };
+    return id;
+  }
+
+  /**
+   * Detect footnote definition paragraphs at the bottom of a page:
+   * - "Ghi chú: ..." / "Chú thích: ..."
+   * - "(*) ..." / "(**) ..."
+   * - "[1] ..." / "[2] ..."
+   * - "¹ ..." / "² ..."
+   */
+  function parseFootnoteDefinition(text) {
+    const t = String(text || "").trim();
+    if (!t) return null;
+
+    let m = t.match(/^(?:Ghi\s+ch[úu]|Ch[úu]\s+th[íi]ch)\s*:\s*(.+)$/is);
+    if (m) return { marker: null, content: m[1].trim() };
+
+    m = t.match(/^(\(\*+\))\s*(.+)$/s);
+    if (m) return { marker: m[1], content: m[2].trim() };
+
+    m = t.match(/^(\[\d{1,2}\])\s+(.+)$/s);
+    if (m) return { marker: m[1], content: m[2].trim() };
+
+    m = t.match(/^([¹²³⁴⁵⁶⁷⁸⁹]+)\s*(.+)$/s);
+    if (m) return { marker: m[1], content: m[2].trim() };
+
+    return null;
+  }
+
+  /**
+   * Separate bottom footnote paragraphs from body paragraphs and return
+   * { bodyItems, bottomFootnotes: [{ marker, id }] }
+   */
+  function separateBottomFootnotes(docx, paragraphs, footnoteState, fontFamily) {
+    if (!Array.isArray(paragraphs) || paragraphs.length === 0) {
+      return { bodyItems: [], bottomFootnotes: [] };
+    }
+
+    const items = paragraphs.map((p) => ({ ...p }));
+    const extracted = [];
+
+    // Scan trailing paragraphs (up to 6 at bottom of page) for footnote definitions
+    let idx = items.length - 1;
+    let checked = 0;
+    while (idx >= 0 && checked < 6) {
+      const def = parseFootnoteDefinition(items[idx].text);
+      if (def && def.content) {
+        extracted.unshift(def);
+        items.splice(idx, 1);
+        idx--;
+        checked++;
+      } else {
+        break;
+      }
+    }
+
+    const bottomFootnotes = [];
+    for (const def of extracted) {
+      const id = registerFootnote(docx, footnoteState, def.content, fontFamily);
+      if (id !== null) {
+        bottomFootnotes.push({ marker: def.marker, id, attached: false });
+      }
+    }
+
+    return { bodyItems: items, bottomFootnotes };
+  }
+
+  /**
+   * Build TextRun / FootnoteReferenceRun children for a string, supporting:
+   * - Inline manual footnote syntax: [^Nội dung ghi chú]
+   * - Automatic matching of bottom footnote markers: (*), [1], ¹
+   */
+  function buildRunsWithFootnotes(docx, text, runStyle, footnoteState, bottomFootnotes) {
+    const safe = sanitizeXmlText(text);
+    if (!safe) return [];
+
+    // Replace inline [^note] syntax first into tokens
+    const parts = [];
+    const inlineRegex = /\[\^([^\]]+)\]/g;
+    let lastIndex = 0;
+    let match;
+
+    while ((match = inlineRegex.exec(safe)) !== null) {
+      if (match.index > lastIndex) {
+        parts.push({ type: "text", value: safe.slice(lastIndex, match.index) });
+      }
+      const fnId = registerFootnote(docx, footnoteState, match[1], runStyle.font);
+      if (fnId !== null) {
+        parts.push({ type: "footnote", id: fnId });
+      }
+      lastIndex = inlineRegex.lastIndex;
+    }
+    if (lastIndex < safe.length) {
+      parts.push({ type: "text", value: safe.slice(lastIndex) });
+    }
+
+    // Match unattached bottom footnote markers (e.g. (*), [1], ¹) inside text chunks
+    let expanded = parts;
+    for (const bf of bottomFootnotes) {
+      if (!bf.marker || bf.attached) continue;
+      const nextExpanded = [];
+      for (const part of expanded) {
+        if (part.type !== "text" || bf.attached) {
+          nextExpanded.push(part);
+          continue;
+        }
+        const pos = part.value.indexOf(bf.marker);
+        if (pos !== -1) {
+          const before = part.value.slice(0, pos);
+          const after = part.value.slice(pos + bf.marker.length);
+          if (before) nextExpanded.push({ type: "text", value: before });
+          nextExpanded.push({ type: "footnote", id: bf.id });
+          if (after) nextExpanded.push({ type: "text", value: after });
+          bf.attached = true;
+        } else {
+          nextExpanded.push(part);
+        }
+      }
+      expanded = nextExpanded;
+    }
+
+    const runs = [];
+    for (const part of expanded) {
+      if (part.type === "footnote") {
+        runs.push(new docx.FootnoteReferenceRun(part.id));
+      } else if (part.value) {
+        runs.push(
+          new docx.TextRun({
+            text: part.value,
+            bold: Boolean(runStyle.bold),
+            italics: Boolean(runStyle.italics),
+            font: runStyle.font,
+            size: runStyle.size,
+          })
+        );
+      }
+    }
+    return runs;
+  }
+
+  /* -------------------- Paragraph Builders -------------------- */
+
+  function buildParagraphsFromPlainText(docx, text, fontFamily, baseSizePt, defaultBodyAlign, footnoteState, emptyPlaceholder = true) {
     const clean = sanitizeXmlText(text).replace(/\r\n/g, "\n").trim();
     if (!clean) {
       if (!emptyPlaceholder) return [];
       return [
         new docx.Paragraph({
+          alignment: defaultBodyAlign,
           children: [
             new docx.TextRun({
               text: "(Trang trống)",
@@ -48,105 +225,143 @@
               size: Math.round(baseSizePt * 2),
             }),
           ],
-          spacing: { after: 140 },
+          spacing: { after: 120 },
         }),
       ];
     }
 
-    const blocks = clean.split(/\n{2,}/);
+    const rawBlocks = clean.split(/\n{2,}/).map((b) => ({ text: b }));
+    const { bodyItems, bottomFootnotes } = separateBottomFootnotes(docx, rawBlocks, footnoteState, fontFamily);
+
+    const halfPt = Math.round(baseSizePt * 2);
     const result = [];
 
-    for (const block of blocks) {
-      const lines = block.split("\n");
+    bodyItems.forEach((item, blockIdx) => {
+      const lines = item.text.split("\n");
       const runs = [];
 
       lines.forEach((line, idx) => {
         const cleanedLine = line.trimEnd();
         if (idx > 0) {
-          runs.push(
-            new docx.TextRun({
-              break: 1,
-              font: fontFamily,
-              size: Math.round(baseSizePt * 2),
-            })
-          );
+          runs.push(new docx.TextRun({ break: 1, font: fontFamily, size: halfPt }));
         }
         runs.push(
-          new docx.TextRun({
-            text: cleanedLine,
-            font: fontFamily,
-            size: Math.round(baseSizePt * 2),
-          })
+          ...buildRunsWithFootnotes(
+            docx,
+            cleanedLine,
+            { font: fontFamily, size: halfPt, bold: false, italics: false },
+            footnoteState,
+            bottomFootnotes
+          )
         );
       });
 
+      // Attach any remaining unanchored bottom footnotes (e.g. "Ghi chú: ...") to the last body paragraph
+      if (blockIdx === bodyItems.length - 1) {
+        for (const bf of bottomFootnotes) {
+          if (!bf.attached) {
+            runs.push(new docx.FootnoteReferenceRun(bf.id));
+            bf.attached = true;
+          }
+        }
+      }
+
       result.push(
         new docx.Paragraph({
+          alignment: defaultBodyAlign,
           children: runs,
-          spacing: { after: 140, line: 276 },
+          spacing: { after: 120, line: 276 },
         })
       );
+    });
+
+    // Edge case: page contained ONLY footnote lines
+    const dangling = bottomFootnotes.filter((bf) => !bf.attached);
+    if (dangling.length > 0) {
+      const runs = [new docx.TextRun({ text: "Ghi chú", italics: true, font: fontFamily, size: halfPt })];
+      dangling.forEach((bf) => {
+        runs.push(new docx.FootnoteReferenceRun(bf.id));
+        bf.attached = true;
+      });
+      result.push(new docx.Paragraph({ alignment: defaultBodyAlign, children: runs, spacing: { after: 120 } }));
     }
 
     return result;
   }
 
-  function buildParagraphsFromStructured(docx, paragraphs, fontFamily, baseSizePt, emptyPlaceholder = true) {
+  function buildParagraphsFromStructured(docx, paragraphs, fontFamily, baseSizePt, defaultBodyAlign, footnoteState, emptyPlaceholder = true) {
     if (!paragraphs || paragraphs.length === 0) {
-      return buildParagraphsFromPlainText(docx, "", fontFamily, baseSizePt, emptyPlaceholder);
+      return buildParagraphsFromPlainText(docx, "", fontFamily, baseSizePt, defaultBodyAlign, footnoteState, emptyPlaceholder);
     }
 
+    const { bodyItems, bottomFootnotes } = separateBottomFootnotes(docx, paragraphs, footnoteState, fontFamily);
     const children = [];
 
-    for (const para of paragraphs) {
+    bodyItems.forEach((para, pIdx) => {
       const heading = mapHeading(docx, para.heading);
-      const alignment = mapAlignment(docx, para.alignment);
+      const alignment = mapAlignment(docx, para.alignment, defaultBodyAlign);
 
       let runs = [];
       if (Array.isArray(para.runs) && para.runs.length > 0) {
-        runs = para.runs
-          .map((run) => {
-            const safeText = sanitizeXmlText(run.text);
-            if (!safeText) return null;
+        for (const run of para.runs) {
+          const safeText = sanitizeXmlText(run.text);
+          if (!safeText) continue;
 
-            let pt = baseSizePt;
-            if (para.heading === 1) pt = Math.max(baseSizePt + 5, 16);
-            else if (para.heading === 2) pt = Math.max(baseSizePt + 3, 14);
-            else if (para.heading === 3) pt = Math.max(baseSizePt + 1.5, 13);
-            else if (run.sizePt && Number.isFinite(run.sizePt)) {
-              pt = Math.min(Math.max(run.sizePt, 8), 28);
-            }
+          let pt = baseSizePt;
+          if (para.heading === 1) pt = Math.max(baseSizePt + 2, 16);
+          else if (para.heading === 2) pt = Math.max(baseSizePt + 1, 15);
+          else if (para.heading === 3) pt = baseSizePt;
 
-            return new docx.TextRun({
-              text: safeText,
-              bold: Boolean(run.bold || para.heading),
-              italics: Boolean(run.italics),
-              font: fontFamily,
-              size: Math.round(pt * 2),
-            });
-          })
-          .filter(Boolean);
+          runs.push(
+            ...buildRunsWithFootnotes(
+              docx,
+              safeText,
+              {
+                font: fontFamily,
+                size: Math.round(pt * 2),
+                bold: Boolean(run.bold || para.heading),
+                italics: Boolean(run.italics),
+              },
+              footnoteState,
+              bottomFootnotes
+            )
+          );
+        }
       } else {
         const safeText = sanitizeXmlText(para.text || "");
         if (safeText) {
           let pt = baseSizePt;
-          if (para.heading === 1) pt = Math.max(baseSizePt + 5, 16);
-          else if (para.heading === 2) pt = Math.max(baseSizePt + 3, 14);
-          else if (para.heading === 3) pt = Math.max(baseSizePt + 1.5, 13);
+          if (para.heading === 1) pt = Math.max(baseSizePt + 2, 16);
+          else if (para.heading === 2) pt = Math.max(baseSizePt + 1, 15);
+          else if (para.heading === 3) pt = baseSizePt;
 
           runs.push(
-            new docx.TextRun({
-              text: safeText,
-              bold: Boolean(para.bold || para.heading),
-              italics: Boolean(para.italics),
-              font: fontFamily,
-              size: Math.round(pt * 2),
-            })
+            ...buildRunsWithFootnotes(
+              docx,
+              safeText,
+              {
+                font: fontFamily,
+                size: Math.round(pt * 2),
+                bold: Boolean(para.bold || para.heading),
+                italics: Boolean(para.italics),
+              },
+              footnoteState,
+              bottomFootnotes
+            )
           );
         }
       }
 
-      if (runs.length === 0) continue;
+      if (pIdx === bodyItems.length - 1) {
+        for (const bf of bottomFootnotes) {
+          if (!bf.attached) {
+            runs.push(new docx.FootnoteReferenceRun(bf.id));
+            bf.attached = true;
+          }
+        }
+      }
+
+      if (runs.length === 0) return;
 
       children.push(
         new docx.Paragraph({
@@ -155,41 +370,51 @@
           children: runs,
           spacing: {
             before: para.heading ? 180 : 0,
-            after: para.heading ? 110 : 130,
+            after: para.heading ? 110 : 120,
             line: 276,
           },
         })
       );
+    });
+
+    const dangling = bottomFootnotes.filter((bf) => !bf.attached);
+    if (dangling.length > 0) {
+      const runs = [new docx.TextRun({ text: "Ghi chú", italics: true, font: fontFamily, size: Math.round(baseSizePt * 2) })];
+      dangling.forEach((bf) => {
+        runs.push(new docx.FootnoteReferenceRun(bf.id));
+        bf.attached = true;
+      });
+      children.push(new docx.Paragraph({ alignment: defaultBodyAlign, children: runs, spacing: { after: 120 } }));
     }
 
     if (children.length === 0) {
-      return buildParagraphsFromPlainText(docx, "", fontFamily, baseSizePt, emptyPlaceholder);
+      return buildParagraphsFromPlainText(docx, "", fontFamily, baseSizePt, defaultBodyAlign, footnoteState, emptyPlaceholder);
     }
 
     return children;
   }
 
-  /**
-   * Build a native Word Table (docx.Table) with proportional DXA column widths,
-   * styled header row, clean borders, and multi-paragraph cell content.
-   */
-  function buildWordTable(docx, tableData, fontFamily, baseSizePt, isLandscape) {
+  /* -------------------- Word Table Builder -------------------- */
+
+  function buildWordTable(docx, tableData, fontFamily, baseSizePt, isLandscape, footnoteState) {
     const rowsData = tableData.rows || [];
     if (!rowsData.length) return null;
 
     const numCols = Math.max(1, ...rowsData.map((r) => r.length));
-    // Usable printable width in twips (A4 Landscape: 16838 - 1700 = 15138; A4 Portrait: 11906 - 2551 = 9355)
-    const totalWidthDxa = isLandscape ? 15000 : 9350;
+    // Usable printable width in twips:
+    // A4 Landscape (16838 - 1134 left - 850 right = 14854); A4 Portrait (11906 - 1701 left - 850 right = 9355)
+    const totalWidthDxa = isLandscape ? 14850 : 9350;
 
-    let colWidthsPct = Array.isArray(tableData.colWidthsPct) && tableData.colWidthsPct.length === numCols
-      ? tableData.colWidthsPct
-      : Array(numCols).fill(100 / numCols);
+    const colWidthsPct =
+      Array.isArray(tableData.colWidthsPct) && tableData.colWidthsPct.length === numCols
+        ? tableData.colWidthsPct
+        : Array(numCols).fill(100 / numCols);
 
     const pctSum = colWidthsPct.reduce((s, v) => s + v, 0) || 100;
     const colWidthsDxa = colWidthsPct.map((pct) => Math.max(450, Math.round((pct / pctSum) * totalWidthDxa)));
 
-    // Slightly smaller font for wide multi-column tables so cells read cleanly without cramped wrapping
-    const tableFontPt = numCols >= 6 ? Math.max(9.5, baseSizePt - 1.5) : Math.max(10, baseSizePt - 1);
+    // Wide multi-column tables slightly compact for readability while respecting NĐ30 (11–13pt)
+    const tableFontPt = numCols >= 6 ? Math.max(11, baseSizePt - 2) : Math.max(12, baseSizePt - 1);
     const halfPt = Math.round(tableFontPt * 2);
 
     const thinBorder = {
@@ -206,7 +431,6 @@
         const rawCell = sanitizeXmlText(rowCells[cIdx] || "").replace(/\r\n/g, "\n").trim();
         const cellLines = rawCell ? rawCell.split("\n") : [""];
 
-        // Center header row, very narrow columns (like STT), and short date/code columns
         const isNarrowCol = colWidthsPct[cIdx] <= 10;
         const align =
           isHeaderRow || (isNarrowCol && rawCell.length <= 16)
@@ -217,42 +441,25 @@
           (lineText, lIdx) =>
             new docx.Paragraph({
               alignment: align,
-              spacing: {
-                before: lIdx === 0 ? 20 : 40,
-                after: 40,
-                line: 240,
-              },
-              children: [
-                new docx.TextRun({
-                  text: lineText.trim(),
-                  bold: isHeaderRow,
-                  font: fontFamily,
-                  size: halfPt,
-                }),
-              ],
+              spacing: { before: lIdx === 0 ? 20 : 40, after: 40, line: 240 },
+              children: buildRunsWithFootnotes(
+                docx,
+                lineText.trim(),
+                { font: fontFamily, size: halfPt, bold: isHeaderRow, italics: false },
+                footnoteState,
+                []
+              ),
             })
         );
 
         cells.push(
           new docx.TableCell({
-            width: {
-              size: colWidthsDxa[cIdx],
-              type: docx.WidthType.DXA,
-            },
+            width: { size: colWidthsDxa[cIdx], type: docx.WidthType.DXA },
             verticalAlign: docx.VerticalAlign.CENTER,
             shading: isHeaderRow
-              ? {
-                  fill: "F1F5F9",
-                  type: docx.ShadingType.CLEAR,
-                  color: "auto",
-                }
+              ? { fill: "F1F5F9", type: docx.ShadingType.CLEAR, color: "auto" }
               : undefined,
-            margins: {
-              top: 75,
-              bottom: 75,
-              left: 100,
-              right: 100,
-            },
+            margins: { top: 75, bottom: 75, left: 100, right: 100 },
             children: cellParagraphs,
           })
         );
@@ -266,10 +473,7 @@
     });
 
     return new docx.Table({
-      width: {
-        size: totalWidthDxa,
-        type: docx.WidthType.DXA,
-      },
+      width: { size: totalWidthDxa, type: docx.WidthType.DXA },
       columnWidths: colWidthsDxa,
       borders: {
         top: thinBorder,
@@ -283,30 +487,46 @@
     });
   }
 
-  function buildFooter(docx, fontFamily) {
-    return new docx.Footer({
+  /* -------------------- Header (NĐ 30 Top-Center Page Numbering) -------------------- */
+
+  function buildSectionHeaders(docx, fontFamily, hideFirstPageNumber) {
+    const centeredPageNumHeader = new docx.Header({
       children: [
         new docx.Paragraph({
-          alignment: docx.AlignmentType.RIGHT,
+          alignment: docx.AlignmentType.CENTER,
           children: [
-            new docx.TextRun({ text: "Trang ", font: fontFamily, size: 18, color: "666666" }),
-            new docx.TextRun({ children: [docx.PageNumber.CURRENT], font: fontFamily, size: 18, color: "666666" }),
-            new docx.TextRun({ text: " / ", font: fontFamily, size: 18, color: "666666" }),
-            new docx.TextRun({ children: [docx.PageNumber.TOTAL_PAGES], font: fontFamily, size: 18, color: "666666" }),
+            new docx.TextRun({
+              children: [docx.PageNumber.CURRENT],
+              font: fontFamily,
+              size: 26, // 13pt Times New Roman đứng, đặt giữa lề trên (chuẩn Nghị định 30)
+            }),
           ],
         }),
       ],
     });
+
+    if (hideFirstPageNumber) {
+      return {
+        first: new docx.Header({
+          children: [new docx.Paragraph("")], // Trang 1 để trống
+        }),
+        default: centeredPageNumHeader, // Trang 2 trở đi đánh số 2, 3... ở trên giữa
+      };
+    }
+
+    return {
+      default: centeredPageNumHeader,
+    };
   }
 
-  function buildPageChildren(docx, page, options, isLandscape) {
+  function buildPageChildren(docx, page, options, isLandscape, defaultBodyAlign, footnoteState) {
     const fontFamily = options.fontFamily || "Times New Roman";
-    const baseSizePt = Number(options.fontSizePt) || 12;
+    const baseSizePt = Number(options.fontSizePt) || 14;
     const includeImage = Boolean(options.includeImage);
     const items = [];
 
     if (includeImage && page.imageBytes && page.imageWidth && page.imageHeight) {
-      const maxDisplayWidth = isLandscape ? 720 : 540;
+      const maxDisplayWidth = isLandscape ? 720 : 520;
       const ratio = Math.min(1, maxDisplayWidth / page.imageWidth);
       items.push(
         new docx.Paragraph({
@@ -327,31 +547,64 @@
     }
 
     if (page.table && Array.isArray(page.table.rows) && page.table.rows.length > 0) {
-      // Header text above table (supports live edits)
       if (typeof page.editedHeaderText === "string") {
-        items.push(...buildParagraphsFromPlainText(docx, page.editedHeaderText, fontFamily, baseSizePt, false));
+        items.push(
+          ...buildParagraphsFromPlainText(
+            docx,
+            page.editedHeaderText,
+            fontFamily,
+            baseSizePt,
+            docx.AlignmentType.CENTER,
+            footnoteState,
+            false
+          )
+        );
       } else if (page.headerParagraphs && page.headerParagraphs.length > 0) {
-        items.push(...buildParagraphsFromStructured(docx, page.headerParagraphs, fontFamily, baseSizePt, false));
+        items.push(
+          ...buildParagraphsFromStructured(
+            docx,
+            page.headerParagraphs,
+            fontFamily,
+            baseSizePt,
+            docx.AlignmentType.CENTER,
+            footnoteState,
+            false
+          )
+        );
       }
 
-      const wordTable = buildWordTable(docx, page.table, fontFamily, baseSizePt, isLandscape);
-      if (wordTable) {
-        items.push(wordTable);
-      }
+      const wordTable = buildWordTable(docx, page.table, fontFamily, baseSizePt, isLandscape, footnoteState);
+      if (wordTable) items.push(wordTable);
 
-      // Footer text below table
       if (typeof page.editedFooterText === "string") {
-        items.push(...buildParagraphsFromPlainText(docx, page.editedFooterText, fontFamily, baseSizePt, false));
+        items.push(
+          ...buildParagraphsFromPlainText(
+            docx,
+            page.editedFooterText,
+            fontFamily,
+            baseSizePt,
+            defaultBodyAlign,
+            footnoteState,
+            false
+          )
+        );
       } else if (page.footerParagraphs && page.footerParagraphs.length > 0) {
         items.push(
-          new docx.Paragraph({ spacing: { before: 120 }, children: [] }),
-          ...buildParagraphsFromStructured(docx, page.footerParagraphs, fontFamily, baseSizePt, false)
+          ...buildParagraphsFromStructured(
+            docx,
+            page.footerParagraphs,
+            fontFamily,
+            baseSizePt,
+            defaultBodyAlign,
+            footnoteState,
+            false
+          )
         );
       }
     } else {
       const pageParagraphs = page.isEdited
-        ? buildParagraphsFromPlainText(docx, page.editedText, fontFamily, baseSizePt, true)
-        : buildParagraphsFromStructured(docx, page.paragraphs, fontFamily, baseSizePt, true);
+        ? buildParagraphsFromPlainText(docx, page.editedText, fontFamily, baseSizePt, defaultBodyAlign, footnoteState, true)
+        : buildParagraphsFromStructured(docx, page.paragraphs, fontFamily, baseSizePt, defaultBodyAlign, footnoteState, true);
 
       items.push(...pageParagraphs);
     }
@@ -360,8 +613,70 @@
   }
 
   /**
-   * Build the complete .docx Blob, automatically splitting into Portrait / Landscape
-   * Word sections whenever PDF page orientation changes.
+   * Partition pages into Word sections so both orientation changes AND non-continuous
+   * sub-document page numbering (e.g. merged PDF with [3, blank(1), 2] or [blank(1), 2, blank(1), 2])
+   * are preserved accurately without forcing continuous numbering across merged files.
+   */
+  function groupPagesIntoSections(pages) {
+    const groups = [];
+
+    for (let i = 0; i < pages.length; i++) {
+      const page = pages[i];
+      const orient = page.orientation === "landscape" ? "landscape" : "portrait";
+      const det = typeof page.detectedPageNumber === "number" ? page.detectedPageNumber : null;
+
+      if (groups.length === 0) {
+        const startNumber = det !== null && det >= 2 ? det : 1;
+        const titlePage = startNumber === 1;
+        groups.push({
+          orientation: orient,
+          startNumber,
+          titlePage,
+          expectedNext: startNumber + 1,
+          prevHadNumber: det !== null,
+          pages: [page],
+        });
+        continue;
+      }
+
+      const cur = groups[groups.length - 1];
+      const orientChanged = orient !== cur.orientation;
+      const explicitNonContinuous = det !== null && det !== cur.expectedNext;
+      // An unnumbered page right after a numbered page indicates a new sub-document starting at Page 1
+      const restartedAtBlankPage1 = det === null && cur.prevHadNumber;
+
+      if (orientChanged || explicitNonContinuous || restartedAtBlankPage1) {
+        let startNumber;
+        let titlePage;
+
+        if (det !== null && det >= 2) {
+          startNumber = det;
+          titlePage = false;
+        } else {
+          startNumber = 1;
+          titlePage = true;
+        }
+
+        groups.push({
+          orientation: orient,
+          startNumber,
+          titlePage,
+          expectedNext: startNumber + 1,
+          prevHadNumber: det !== null,
+          pages: [page],
+        });
+      } else {
+        cur.pages.push(page);
+        cur.expectedNext += 1;
+        cur.prevHadNumber = det !== null;
+      }
+    }
+
+    return groups;
+  }
+
+  /**
+   * Build the complete .docx Blob
    */
   async function generateDocxBlob(pages, options) {
     const docx = global.docx;
@@ -370,20 +685,16 @@
     }
 
     const fontFamily = options.fontFamily || "Times New Roman";
-    const baseSizePt = Number(options.fontSizePt) || 12;
+    const baseSizePt = Number(options.fontSizePt) || 14;
+    const defaultBodyAlign = resolveDefaultBodyAlignment(docx, options.bodyAlignment || "justify");
     const insertPageBreaks = options.pageBreak !== false;
 
-    // Group consecutive pages with identical orientation into Word sections
-    const groups = [];
-    for (const page of pages) {
-      const orient = page.orientation === "landscape" ? "landscape" : "portrait";
-      const last = groups[groups.length - 1];
-      if (last && last.orientation === orient) {
-        last.pages.push(page);
-      } else {
-        groups.push({ orientation: orient, pages: [page] });
-      }
-    }
+    const footnoteState = {
+      nextId: 1,
+      map: {},
+    };
+
+    const groups = groupPagesIntoSections(pages);
 
     const sections = groups.map((group) => {
       const isLandscape = group.orientation === "landscape";
@@ -397,33 +708,43 @@
             })
           );
         }
-        children.push(...buildPageChildren(docx, page, options, isLandscape));
+        children.push(...buildPageChildren(docx, page, options, isLandscape, defaultBodyAlign, footnoteState));
       });
 
       return {
         properties: {
+          titlePage: group.titlePage,
           page: {
             size: {
-              width: 11906,
-              height: 16838,
+              width: 11906, // A4 210mm
+              height: 16838, // A4 297mm
               orientation: isLandscape ? docx.PageOrientation.LANDSCAPE : docx.PageOrientation.PORTRAIT,
             },
             margin: isLandscape
-              ? { top: 850, bottom: 850, left: 850, right: 850 } // 1.5 cm compact margins for wide tables
-              : { top: 1134, bottom: 1134, left: 1417, right: 1134 }, // standard Vietnamese A4 margins
+              ? { top: 1134, bottom: 1134, left: 1134, right: 850, header: 567, footer: 567 }
+              : {
+                  // Chuẩn Nghị định 30/2020/NĐ-CP cho A4 dọc: Trên 2cm, Dưới 2cm, Trái 3cm, Phải 1.5cm
+                  top: 1134,
+                  bottom: 1134,
+                  left: 1701,
+                  right: 850,
+                  header: 567,
+                  footer: 567,
+                },
+            pageNumbers: {
+              start: group.startNumber,
+            },
           },
         },
-        footers: {
-          default: buildFooter(docx, fontFamily),
-        },
+        headers: buildSectionHeaders(docx, fontFamily, group.titlePage),
         children,
       };
     });
 
-    const doc = new docx.Document({
+    const docConfig = {
       creator: "PDF2Word OCR",
       title: sanitizeXmlText(options.title || "Converted Document"),
-      description: "Converted from PDF to Word (.docx) locally in browser with Table & OCR support",
+      description: "Converted from PDF to Word (.docx) following Vietnamese A4 Nghị định 30 standard",
       styles: {
         default: {
           document: {
@@ -435,8 +756,13 @@
         },
       },
       sections,
-    });
+    };
 
+    if (Object.keys(footnoteState.map).length > 0) {
+      docConfig.footnotes = footnoteState.map;
+    }
+
+    const doc = new docx.Document(docConfig);
     return docx.Packer.toBlob(doc);
   }
 
