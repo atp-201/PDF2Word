@@ -1,8 +1,16 @@
-# PDF2Word OCR — Web chuyển PDF & PDF Scan sang Word (.docx)
+# PDF2Word Suite — Bộ công cụ PDF & OCR miễn phí 100% trên trình duyệt
 
-Ứng dụng web tĩnh **100% chạy trên trình duyệt** (không cần server/backend) giúp chuyển đổi file PDF thường và PDF dạng ảnh scan sang file Word (`.docx`) với công nghệ OCR đa ngôn ngữ.
+Ứng dụng web tĩnh **100% chạy trên trình duyệt** (không cần server/backend, không giới hạn lượt) gồm **7 công cụ xử lý PDF hoàn chỉnh**:
 
-## Tính năng nổi bật
+1. **PDF → Word (`.docx`)**: Chuyển PDF thường & PDF scan sang Word chuẩn thể thức A4 Nghị định 30 (lề Trên 2cm / Dưới 2cm / Trái 3cm / Phải 1,5cm, Times New Roman 14pt, đánh số trang trên giữa trống trang 1 & giữ số trang không liên tục, Footnote, OCR 10 ngôn ngữ, nhận diện bảng biểu & khổ ngang, lọc dấu đỏ).
+2. **Gộp PDF**: Ghép nhiều file PDF thành 1 file, kéo thả hoặc bấm ↑/↓ để đổi thứ tự ghép.
+3. **Tách PDF**: Tách theo nhiều nhóm trang (`1-2; 3-5; 6`), trích xuất 1 khoảng trang, hoặc tách lẻ từng trang ra file `.zip`.
+4. **Xóa trang PDF**: Chọn trực quan các trang cần xóa trên lưới xem trước hoặc nhập khoảng trang.
+5. **Xoay trang PDF**: Xoay riêng từng trang ±90° hoặc xoay đồng loạt toàn bộ tài liệu với xem trước trực tiếp.
+6. **Sắp xếp trang PDF**: Kéo thả hoặc bấm ←/→ để đổi vị trí trang, đảo ngược thứ tự.
+7. **Ký PDF**: Vẽ chữ ký bằng chuột/cảm ứng (mực xanh/đen/đỏ) hoặc tải ảnh chữ ký/con dấu PNG trong suốt, kéo thả chỉnh kích thước trực tiếp trên từng trang PDF và xuất file đã ký.
+
+## Tính năng nổi bật (PDF → Word OCR)
 
 - **100% bảo mật trên trình duyệt**: File PDF không bao giờ được tải lên máy chủ; toàn bộ quá trình đọc PDF, OCR và tạo `.docx` diễn ra cục bộ trong trình duyệt người dùng.
 - **3 chế độ xử lý linh hoạt**:

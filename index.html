@@ -3,15 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PDF2Word OCR — Chuyển PDF &amp; PDF Scan sang Word miễn phí trên trình duyệt</title>
-  <meta name="description" content="Chuyển đổi PDF thường và PDF scan sang file Word (.docx) hoàn toàn trên trình duyệt với công nghệ OCR đa ngôn ngữ (Việt, Anh, Nhật, Hàn, Trung...). Bảo mật tuyệt đối, không tải file lên máy chủ." />
+  <title>PDF2Word &amp; Bộ Công Cụ PDF — Chuyển Word OCR, Gộp, Tách, Xóa, Xoay, Sắp Xếp &amp; Ký PDF</title>
+  <meta name="description" content="Bộ công cụ PDF miễn phí 100% trên trình duyệt: Chuyển PDF & PDF Scan sang Word chuẩn Nghị định 30, Gộp PDF, Tách PDF, Xóa trang, Xoay trang, Sắp xếp trang và Ký PDF." />
 
-  <!-- Vietnamese-optimized modern typography -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
 
-  <!-- Inline SVG favicon -->
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232563eb'/%3E%3Cstop offset='100%25' stop-color='%231d4ed8'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M18 16h18l10 10v22a4 4 0 0 1-4 4H18a4 4 0 0 1-4-4V20a4 4 0 0 1 4-4z' fill='%23fff' fill-opacity='.95'/%3E%3Cpath d='M36 16v10h10' fill='none' stroke='%2393c5fd' stroke-width='2'/%3E%3Ctext x='20' y='44' font-family='Arial,sans-serif' font-size='16' font-weight='700' fill='%231d4ed8'%3EW%3C/text%3E%3C/svg%3E" />
 
   <link rel="stylesheet" href="styles.css" />
@@ -20,18 +18,22 @@
   <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/docx@9/dist/index.iife.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js" defer></script>
 
   <!-- App Scripts -->
   <script src="js/vi-postprocess.js" defer></script>
   <script src="js/docx-builder.js" defer></script>
   <script src="js/converter.js" defer></script>
+  <script src="js/pdf-tools.js" defer></script>
+  <script src="js/pdf-sign.js" defer></script>
   <script src="js/app.js" defer></script>
 </head>
 <body>
   <!-- Top Navigation -->
   <header class="navbar">
     <div class="container navbar-inner">
-      <a href="#" class="brand" aria-label="PDF2Word OCR">
+      <a href="#" class="brand" aria-label="PDF2Word Suite">
         <span class="brand-icon" aria-hidden="true">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
@@ -41,12 +43,12 @@
         </span>
         <span class="brand-text">
           <strong>PDF2Word</strong>
-          <span class="brand-badge">OCR</span>
+          <span class="brand-badge">PDF SUITE</span>
         </span>
       </a>
 
       <div class="nav-actions">
-        <span class="privacy-pill" title="Mọi quá trình chuyển đổi và nhận diện chữ OCR đều chạy ngay trên trình duyệt của bạn. File không bao giờ được gửi lên máy chủ.">
+        <span class="privacy-pill" title="Mọi thao tác xử lý PDF và OCR đều chạy ngay trên trình duyệt của bạn. File không bao giờ được gửi lên máy chủ.">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
             <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
@@ -70,343 +72,591 @@
     </div>
   </header>
 
+  <!-- 7-Tool Navigation Bar -->
+  <nav class="tool-nav" aria-label="Chọn công cụ PDF">
+    <div class="container tool-tabs" role="tablist">
+      <button class="tool-tab active" type="button" role="tab" aria-selected="true" data-tool="word">PDF → Word</button>
+      <button class="tool-tab" type="button" role="tab" aria-selected="false" data-tool="merge">Gộp PDF</button>
+      <button class="tool-tab" type="button" role="tab" aria-selected="false" data-tool="split">Tách PDF</button>
+      <button class="tool-tab" type="button" role="tab" aria-selected="false" data-tool="delete">Xóa trang</button>
+      <button class="tool-tab" type="button" role="tab" aria-selected="false" data-tool="rotate">Xoay trang</button>
+      <button class="tool-tab" type="button" role="tab" aria-selected="false" data-tool="reorder">Sắp xếp trang</button>
+      <button class="tool-tab" type="button" role="tab" aria-selected="false" data-tool="sign">Ký PDF</button>
+    </div>
+  </nav>
+
   <main class="container main-content">
-    <!-- Hero Header -->
-    <section class="hero">
-      <h1>Chuyển PDF, PDF Scan &amp; Ảnh sang <span class="text-accent">Word (.docx)</span></h1>
-      <p class="hero-subtitle">
-        Tự động nhận diện văn bản gốc, PDF scan và ảnh chụp tài liệu (JPG, PNG) bằng OCR đa ngôn ngữ.
-        Xuất file Word chuẩn thể thức A4, xem trước và chỉnh sửa trực tiếp trên trình duyệt.
-      </p>
-    </section>
+    <!-- ==================== TOOL 1: PDF TO WORD ==================== -->
+    <div id="tool-word" class="tool-view">
+      <section class="hero">
+        <h1>Chuyển PDF &amp; PDF Scan sang <span class="text-accent">Word (.docx)</span></h1>
+        <p class="hero-subtitle">
+          Tự động nhận diện trang văn bản gốc và trang ảnh scan bằng OCR đa ngôn ngữ, giữ bảng biểu và xuất chuẩn thể thức A4 Nghị định 30.
+        </p>
+      </section>
 
-    <!-- Main Workspace Grid -->
-    <section class="workspace">
-      <!-- Left Column: Upload & Settings -->
-      <div class="panel">
-        <!-- Drop Zone -->
-        <div id="dropZone" class="drop-zone" role="button" tabindex="0" aria-label="Chọn hoặc kéo thả file PDF hoặc ảnh vào đây">
-          <input id="fileInput" type="file" accept=".pdf,application/pdf,image/jpeg,image/png,image/webp,image/bmp,.jpg,.jpeg,.png,.webp,.bmp" multiple hidden />
-          <div class="drop-zone-icon" aria-hidden="true">
-            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-              <polyline points="17 8 12 3 7 8"/>
-              <line x1="12" y1="3" x2="12" y2="15"/>
-            </svg>
-          </div>
-          <p class="drop-zone-title">Kéo thả file PDF hoặc Ảnh vào đây</p>
-          <p class="drop-zone-sub">hoặc <span class="link-like">nhấn để chọn từ máy tính / điện thoại</span></p>
-          <p class="drop-zone-hint">Hỗ trợ PDF văn bản, PDF scan và chọn nhiều ảnh (JPG, PNG, WebP) cùng lúc</p>
-        </div>
-
-        <!-- Selected File Banner (hidden until file selected) -->
-        <div id="fileCard" class="file-card hidden">
-          <div class="file-card-left">
-            <div id="fileBadge" class="file-badge">PDF</div>
-            <div class="file-meta">
-              <div id="fileName" class="file-name" title="">document.pdf</div>
-              <div id="fileDetails" class="file-details">0 KB • Đang đọc thông tin...</div>
-            </div>
-          </div>
-          <button id="removeFileBtn" class="btn-ghost-sm" type="button" title="Chọn file khác">Đổi file</button>
-        </div>
-
-        <!-- Settings Form -->
-        <div class="settings-section">
-          <h2 class="section-title">Cấu hình chuyển đổi</h2>
-
-          <!-- Conversion Mode -->
-          <div class="form-group">
-            <label class="form-label">Chế độ xử lý</label>
-            <div class="segmented-control" role="radiogroup" aria-label="Chế độ xử lý">
-              <label class="seg-option">
-                <input type="radio" name="mode" value="auto" checked />
-                <span>
-                  <strong>Tự động (Hybrid)</strong>
-                  <small>Tự phát hiện trang scan để OCR</small>
-                </span>
-              </label>
-              <label class="seg-option">
-                <input type="radio" name="mode" value="ocr" />
-                <span>
-                  <strong>Bắt buộc OCR</strong>
-                  <small>Dùng cho PDF scan / lỗi font</small>
-                </span>
-              </label>
-              <label class="seg-option">
-                <input type="radio" name="mode" value="text" />
-                <span>
-                  <strong>Chỉ văn bản gốc</strong>
-                  <small>Nhanh nhất, không chạy OCR</small>
-                </span>
-              </label>
-            </div>
-          </div>
-
-          <!-- Multi-language OCR Picker -->
-          <div id="ocrSettingsBlock" class="form-group">
-            <div class="label-row">
-              <label class="form-label">Ngôn ngữ nhận diện OCR</label>
-              <span id="selectedLangCount" class="muted-tag">1 ngôn ngữ đã chọn</span>
-            </div>
-            <div id="langGrid" class="lang-grid" role="group" aria-label="Chọn ngôn ngữ OCR">
-              <label class="lang-chip">
-                <input type="checkbox" value="vie" checked />
-                <span>Tiếng Việt</span>
-              </label>
-              <label class="lang-chip">
-                <input type="checkbox" value="eng" />
-                <span>Tiếng Anh</span>
-              </label>
-              <label class="lang-chip">
-                <input type="checkbox" value="jpn" />
-                <span>Tiếng Nhật</span>
-              </label>
-              <label class="lang-chip">
-                <input type="checkbox" value="kor" />
-                <span>Tiếng Hàn</span>
-              </label>
-              <label class="lang-chip">
-                <input type="checkbox" value="chi_sim" />
-                <span>Trung (Giản thể)</span>
-              </label>
-              <label class="lang-chip">
-                <input type="checkbox" value="chi_tra" />
-                <span>Trung (Phồn thể)</span>
-              </label>
-              <label class="lang-chip">
-                <input type="checkbox" value="fra" />
-                <span>Tiếng Pháp</span>
-              </label>
-              <label class="lang-chip">
-                <input type="checkbox" value="deu" />
-                <span>Tiếng Đức</span>
-              </label>
-              <label class="lang-chip">
-                <input type="checkbox" value="spa" />
-                <span>Tây Ban Nha</span>
-              </label>
-              <label class="lang-chip">
-                <input type="checkbox" value="tha" />
-                <span>Tiếng Thái</span>
-              </label>
-            </div>
-            <p class="field-hint">Mẹo: Để riêng <strong>Tiếng Việt</strong> cho tài liệu thuần Việt để nhận diện dấu chính xác nhất; chỉ chọn thêm Tiếng Anh/ngôn ngữ khác khi tài liệu song ngữ.</p>
-          </div>
-
-          <!-- Two-column compact controls -->
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label" for="pageRangeInput">Phạm vi trang</label>
-              <input id="pageRangeInput" class="text-input" type="text" placeholder="Tất cả (VD: 1-3, 5, 8-10)" autocomplete="off" />
-            </div>
-
-            <div class="form-group">
-              <label class="form-label" for="dpiSelect">Độ phân giải OCR</label>
-              <select id="dpiSelect" class="select-input">
-                <option value="2.0">Chuẩn (~150 DPI — Nhanh)</option>
-                <option value="2.8" selected>Cao (~210 DPI — Khuyên dùng)</option>
-                <option value="3.5">Rất cao (~260 DPI — Chữ nhỏ / bảng)</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label" for="fontSelect">Font chữ Word đầu ra</label>
-              <select id="fontSelect" class="select-input">
-                <option value="Times New Roman" selected>Times New Roman</option>
-                <option value="Arial">Arial</option>
-                <option value="Calibri">Calibri</option>
-                <option value="Segoe UI">Segoe UI</option>
-              </select>
-            </div>
-
-            <div class="form-group">
-              <label class="form-label" for="fontSizeSelect">Cỡ chữ cơ bản</label>
-              <select id="fontSizeSelect" class="select-input">
-                <option value="11">11 pt</option>
-                <option value="12">12 pt</option>
-                <option value="13">13 pt</option>
-                <option value="14" selected>14 pt (Chuẩn NĐ 30)</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="form-group">
-            <label class="form-label" for="alignSelect">Căn lề đoạn văn</label>
-            <select id="alignSelect" class="select-input">
-              <option value="justify" selected>Căn đều hai bên — Justify (giữ căn giữa tiêu đề)</option>
-              <option value="left">Căn trái (Left)</option>
-              <option value="center">Căn giữa toàn bộ (Center)</option>
-            </select>
-            <p class="field-hint">
-              Thể thức A4 dọc mặc định: <strong>Trên 2cm • Dưới 2cm • Trái 3cm • Phải 1,5cm</strong> • Đánh số trang trên giữa (trống trang 1, giữ số trang không liên tục khi ghép nhiều văn bản) • Ghi chú (<code>Ghi chú:</code>, <code>(*)</code>, <code>[1]</code>, <code>[^nội dung]</code>) tự chuyển thành <strong>Footnote</strong>.
-            </p>
-          </div>
-
-          <!-- Toggle Options -->
-          <div class="checkbox-list">
-            <label class="toggle-row">
-              <input id="detectTablesToggle" type="checkbox" checked />
-              <span>
-                <strong>Nhận diện bảng biểu (Table) &amp; khổ ngang</strong>
-                <small>Tự phát hiện khung bảng kẻ ô, OCR từng ô riêng biệt và tạo bảng Word chuẩn</small>
-              </span>
-            </label>
-
-            <label class="toggle-row">
-              <input id="removeRedStampToggle" type="checkbox" checked />
-              <span>
-                <strong>Lọc con dấu đỏ che chữ</strong>
-                <small>Tự động xóa dấu mộc đỏ trước khi OCR (vẫn giữ chữ đen &amp; bút xanh)</small>
-              </span>
-            </label>
-
-            <label class="toggle-row">
-              <input id="viSpellFixToggle" type="checkbox" checked />
-              <span>
-                <strong>Tự động sửa lỗi dấu OCR Tiếng Việt</strong>
-                <small>Tự chuẩn hóa các lỗi dấu và ký tự thường gặp trong văn bản hành chính Tiếng Việt</small>
-              </span>
-            </label>
-
-            <label class="toggle-row">
-              <input id="preprocessToggle" type="checkbox" checked />
-              <span>
-                <strong>Tiền xử lý &amp; làm nét ảnh scan</strong>
-                <small>Tự cân thẳng góc nghiêng, tăng tương phản và làm nét dấu tiếng Việt</small>
-              </span>
-            </label>
-
-            <label class="toggle-row">
-              <input id="pageBreakToggle" type="checkbox" checked />
-              <span>
-                <strong>Ngắt trang theo PDF gốc</strong>
-                <small>Chèn ngắt trang (Page Break) giữa các trang trong file Word</small>
-              </span>
-            </label>
-
-            <label class="toggle-row">
-              <input id="includeImageToggle" type="checkbox" />
-              <span>
-                <strong>Đính kèm ảnh trang gốc để đối chiếu</strong>
-                <small>Chèn hình thu nhỏ trang PDF gốc trước phần văn bản của từng trang</small>
-              </span>
-            </label>
-          </div>
-        </div>
-
-        <!-- Primary Action Buttons -->
-        <div class="action-bar">
-          <button id="convertBtn" class="btn-primary" type="button" disabled>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/>
-              <polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/>
-            </svg>
-            <span>Chuyển đổi sang Word (.docx)</span>
-          </button>
-
-          <button id="cancelBtn" class="btn-danger hidden" type="button">Hủy xử lý</button>
-        </div>
-
-        <!-- Progress Panel -->
-        <div id="progressBox" class="progress-box hidden" aria-live="polite">
-          <div class="progress-header">
-            <span id="progressStatus" class="progress-status">Đang chuẩn bị...</span>
-            <span id="progressPercent" class="progress-percent">0%</span>
-          </div>
-          <div class="progress-track">
-            <div id="progressBar" class="progress-fill" style="width: 0%"></div>
-          </div>
-          <div id="progressSub" class="progress-sub"></div>
-        </div>
-
-        <!-- Alert Box -->
-        <div id="alertBox" class="alert-box hidden" role="alert"></div>
-      </div>
-
-      <!-- Right Column: Live Preview & Word Export -->
-      <div class="panel preview-panel">
-        <div class="preview-header">
-          <div>
-            <h2 class="section-title" style="margin-bottom: 2px;">Xem trước &amp; Chỉnh sửa</h2>
-            <p id="previewSubtitle" class="preview-subtitle">Kết quả trích xuất / OCR sẽ hiển thị trực tiếp tại đây</p>
-          </div>
-
-          <div id="exportActions" class="export-actions hidden">
-            <button id="copyAllBtn" class="btn-secondary-sm" type="button" title="Sao chép toàn bộ văn bản">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-              </svg>
-              Sao chép
-            </button>
-            <button id="downloadDocxBtn" class="btn-success-sm" type="button">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <section class="workspace">
+        <!-- Left Column: Upload & Settings -->
+        <div class="panel">
+          <div id="dropZone" class="drop-zone" role="button" tabindex="0" aria-label="Chọn hoặc kéo thả file PDF vào đây">
+            <input id="fileInput" type="file" accept=".pdf,application/pdf" hidden />
+            <div class="drop-zone-icon" aria-hidden="true">
+              <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                <polyline points="7 10 12 15 17 10"/>
-                <line x1="12" y1="15" x2="12" y2="3"/>
+                <polyline points="17 8 12 3 7 8"/>
+                <line x1="12" y1="3" x2="12" y2="15"/>
               </svg>
-              Tải Word (.docx)
+            </div>
+            <p class="drop-zone-title">Kéo thả file PDF vào đây</p>
+            <p class="drop-zone-sub">hoặc <span class="link-like">nhấn để chọn file từ máy tính</span></p>
+            <p class="drop-zone-hint">Hỗ trợ PDF văn bản, PDF ảnh scan và PDF hỗn hợp • Không giới hạn số lượt</p>
+          </div>
+
+          <div id="fileCard" class="file-card hidden">
+            <div class="file-card-left">
+              <div class="file-badge">PDF</div>
+              <div class="file-meta">
+                <div id="fileName" class="file-name" title="">document.pdf</div>
+                <div id="fileDetails" class="file-details">0 KB • Đang đọc thông tin...</div>
+              </div>
+            </div>
+            <button id="removeFileBtn" class="btn-ghost-sm" type="button" title="Chọn file khác">Đổi file</button>
+          </div>
+
+          <div class="settings-section">
+            <h2 class="section-title">Cấu hình chuyển đổi</h2>
+
+            <div class="form-group">
+              <label class="form-label">Chế độ xử lý</label>
+              <div class="segmented-control" role="radiogroup" aria-label="Chế độ xử lý">
+                <label class="seg-option">
+                  <input type="radio" name="mode" value="auto" checked />
+                  <span>
+                    <strong>Tự động (Hybrid)</strong>
+                    <small>Tự phát hiện trang scan để OCR</small>
+                  </span>
+                </label>
+                <label class="seg-option">
+                  <input type="radio" name="mode" value="ocr" />
+                  <span>
+                    <strong>Bắt buộc OCR</strong>
+                    <small>Dùng cho PDF scan / lỗi font</small>
+                  </span>
+                </label>
+                <label class="seg-option">
+                  <input type="radio" name="mode" value="text" />
+                  <span>
+                    <strong>Chỉ văn bản gốc</strong>
+                    <small>Nhanh nhất, không chạy OCR</small>
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            <div id="ocrSettingsBlock" class="form-group">
+              <div class="label-row">
+                <label class="form-label">Ngôn ngữ nhận diện OCR</label>
+                <span id="selectedLangCount" class="muted-tag">1 ngôn ngữ đã chọn</span>
+              </div>
+              <div id="langGrid" class="lang-grid" role="group" aria-label="Chọn ngôn ngữ OCR">
+                <label class="lang-chip"><input type="checkbox" value="vie" checked /><span>Tiếng Việt</span></label>
+                <label class="lang-chip"><input type="checkbox" value="eng" /><span>Tiếng Anh</span></label>
+                <label class="lang-chip"><input type="checkbox" value="jpn" /><span>Tiếng Nhật</span></label>
+                <label class="lang-chip"><input type="checkbox" value="kor" /><span>Tiếng Hàn</span></label>
+                <label class="lang-chip"><input type="checkbox" value="chi_sim" /><span>Trung (Giản thể)</span></label>
+                <label class="lang-chip"><input type="checkbox" value="chi_tra" /><span>Trung (Phồn thể)</span></label>
+                <label class="lang-chip"><input type="checkbox" value="fra" /><span>Tiếng Pháp</span></label>
+                <label class="lang-chip"><input type="checkbox" value="deu" /><span>Tiếng Đức</span></label>
+                <label class="lang-chip"><input type="checkbox" value="spa" /><span>Tây Ban Nha</span></label>
+                <label class="lang-chip"><input type="checkbox" value="tha" /><span>Tiếng Thái</span></label>
+              </div>
+              <p class="field-hint">Mẹo: Để riêng <strong>Tiếng Việt</strong> cho tài liệu thuần Việt để nhận diện dấu chính xác nhất; chỉ chọn thêm ngôn ngữ khác khi tài liệu song ngữ.</p>
+            </div>
+
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="pageRangeInput">Phạm vi trang</label>
+                <input id="pageRangeInput" class="text-input" type="text" placeholder="Tất cả (VD: 1-3, 5, 8-10)" autocomplete="off" />
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="dpiSelect">Độ phân giải OCR</label>
+                <select id="dpiSelect" class="select-input">
+                  <option value="2.0">Chuẩn (~150 DPI — Nhanh)</option>
+                  <option value="2.8" selected>Cao (~210 DPI — Khuyên dùng)</option>
+                  <option value="3.5">Rất cao (~260 DPI — Chữ nhỏ / bảng)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="fontSelect">Font chữ Word đầu ra</label>
+                <select id="fontSelect" class="select-input">
+                  <option value="Times New Roman" selected>Times New Roman</option>
+                  <option value="Arial">Arial</option>
+                  <option value="Calibri">Calibri</option>
+                  <option value="Segoe UI">Segoe UI</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="fontSizeSelect">Cỡ chữ cơ bản</label>
+                <select id="fontSizeSelect" class="select-input">
+                  <option value="11">11 pt</option>
+                  <option value="12">12 pt</option>
+                  <option value="13">13 pt</option>
+                  <option value="14" selected>14 pt (Chuẩn NĐ 30)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="alignSelect">Căn lề đoạn văn</label>
+              <select id="alignSelect" class="select-input">
+                <option value="justify" selected>Căn đều hai bên — Justify (giữ căn giữa tiêu đề)</option>
+                <option value="left">Căn trái (Left)</option>
+                <option value="center">Căn giữa toàn bộ (Center)</option>
+              </select>
+              <p class="field-hint">
+                Thể thức A4 dọc mặc định: <strong>Trên 2cm • Dưới 2cm • Trái 3cm • Phải 1,5cm</strong> • Số trang trên giữa (trống trang 1, giữ số trang không liên tục khi ghép nhiều văn bản) • Ghi chú cuối trang tự chuyển thành <strong>Footnote</strong>.
+              </p>
+            </div>
+
+            <div class="checkbox-list">
+              <label class="toggle-row">
+                <input id="detectTablesToggle" type="checkbox" checked />
+                <span>
+                  <strong>Nhận diện bảng biểu (Table) &amp; khổ ngang</strong>
+                  <small>Tự phát hiện khung bảng kẻ ô, OCR từng ô riêng biệt và tạo bảng Word chuẩn</small>
+                </span>
+              </label>
+
+              <label class="toggle-row">
+                <input id="removeRedStampToggle" type="checkbox" checked />
+                <span>
+                  <strong>Lọc con dấu đỏ che chữ</strong>
+                  <small>Tự động xóa dấu mộc đỏ trước khi OCR (vẫn giữ chữ đen &amp; bút xanh)</small>
+                </span>
+              </label>
+
+              <label class="toggle-row">
+                <input id="viSpellFixToggle" type="checkbox" checked />
+                <span>
+                  <strong>Tự động sửa lỗi dấu OCR Tiếng Việt</strong>
+                  <small>Tự chuẩn hóa các lỗi dấu và ký tự thường gặp trong văn bản hành chính Tiếng Việt</small>
+                </span>
+              </label>
+
+              <label class="toggle-row">
+                <input id="preprocessToggle" type="checkbox" checked />
+                <span>
+                  <strong>Tiền xử lý &amp; làm nét ảnh scan</strong>
+                  <small>Tự cân thẳng góc nghiêng, tăng tương phản và làm nét dấu tiếng Việt</small>
+                </span>
+              </label>
+
+              <label class="toggle-row">
+                <input id="pageBreakToggle" type="checkbox" checked />
+                <span>
+                  <strong>Ngắt trang theo PDF gốc</strong>
+                  <small>Chèn ngắt trang (Page Break) giữa các trang trong file Word</small>
+                </span>
+              </label>
+
+              <label class="toggle-row">
+                <input id="includeImageToggle" type="checkbox" />
+                <span>
+                  <strong>Đính kèm ảnh trang gốc để đối chiếu</strong>
+                  <small>Chèn hình thu nhỏ trang PDF gốc trước phần văn bản của từng trang</small>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div class="action-bar">
+            <button id="convertBtn" class="btn-primary" type="button" disabled>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/>
+                <polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/>
+              </svg>
+              <span>Chuyển đổi sang Word (.docx)</span>
             </button>
+            <button id="cancelBtn" class="btn-danger hidden" type="button">Hủy xử lý</button>
           </div>
+
+          <div id="progressBox" class="progress-box hidden" aria-live="polite">
+            <div class="progress-header">
+              <span id="progressStatus" class="progress-status">Đang chuẩn bị...</span>
+              <span id="progressPercent" class="progress-percent">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="progressBar" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <div id="progressSub" class="progress-sub"></div>
+          </div>
+
+          <div id="alertBox" class="alert-box hidden" role="alert"></div>
         </div>
 
-        <!-- Stats Strip -->
-        <div id="statsStrip" class="stats-strip hidden">
-          <div class="stat-item">
-            <span class="stat-label">Số trang</span>
-            <strong id="statPages">0</strong>
-          </div>
-          <div class="stat-item">
-            <span class="stat-label">Trang OCR</span>
-            <strong id="statOcrPages">0</strong>
-          </div>
-          <div class="stat-item">
-            <span class="stat-label">Độ tin cậy OCR</span>
-            <strong id="statConfidence">—</strong>
-          </div>
-          <div class="stat-item">
-            <span class="stat-label">Số từ</span>
-            <strong id="statWords">0</strong>
-          </div>
-          <div class="stat-item">
-            <span class="stat-label">Thời gian</span>
-            <strong id="statElapsed">0s</strong>
-          </div>
-        </div>
+        <!-- Right Column: Live Preview & Word Export -->
+        <div class="panel preview-panel">
+          <div class="preview-header">
+            <div>
+              <h2 class="section-title" style="margin-bottom: 2px;">Xem trước &amp; Chỉnh sửa</h2>
+              <p id="previewSubtitle" class="preview-subtitle">Kết quả trích xuất / OCR sẽ hiển thị trực tiếp tại đây</p>
+            </div>
 
-        <!-- Empty State -->
-        <div id="emptyPreview" class="empty-preview">
-          <div class="empty-illustration" aria-hidden="true">
-            <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-              <polyline points="14 2 14 8 20 8"/>
-              <line x1="8" y1="13" x2="16" y2="13"/>
-              <line x1="8" y1="17" x2="13" y2="17"/>
+            <div id="exportActions" class="export-actions hidden">
+              <button id="copyAllBtn" class="btn-secondary-sm" type="button" title="Sao chép toàn bộ văn bản">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                </svg>
+                Sao chép
+              </button>
+              <button id="downloadDocxBtn" class="btn-success-sm" type="button">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="7 10 12 15 17 10"/>
+                  <line x1="12" y1="15" x2="12" y2="3"/>
+                </svg>
+                Tải Word (.docx)
+              </button>
+            </div>
+          </div>
+
+          <div id="statsStrip" class="stats-strip hidden">
+            <div class="stat-item"><span class="stat-label">Số trang</span><strong id="statPages">0</strong></div>
+            <div class="stat-item"><span class="stat-label">Trang OCR</span><strong id="statOcrPages">0</strong></div>
+            <div class="stat-item"><span class="stat-label">Độ tin cậy OCR</span><strong id="statConfidence">—</strong></div>
+            <div class="stat-item"><span class="stat-label">Số từ</span><strong id="statWords">0</strong></div>
+            <div class="stat-item"><span class="stat-label">Thời gian</span><strong id="statElapsed">0s</strong></div>
+          </div>
+
+          <div id="emptyPreview" class="empty-preview">
+            <div class="empty-illustration" aria-hidden="true">
+              <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                <polyline points="14 2 14 8 20 8"/>
+                <line x1="8" y1="13" x2="16" y2="13"/>
+                <line x1="8" y1="17" x2="13" y2="17"/>
+              </svg>
+            </div>
+            <h3>Chưa có tài liệu nào được chuyển đổi</h3>
+            <p>Chọn một file PDF ở bên trái rồi nhấn <strong>Chuyển đổi sang Word</strong>. Bạn có thể kiểm tra và sửa trực tiếp văn bản hoặc ô bảng trước khi tải file <code>.docx</code>.</p>
+            <div class="feature-pills">
+              <span>Tự nhận diện PDF Scan</span>
+              <span>OCR 10 ngôn ngữ</span>
+              <span>Chuẩn thể thức A4 NĐ 30</span>
+              <span>Không lưu trữ dữ liệu</span>
+            </div>
+          </div>
+
+          <div id="pagesContainer" class="pages-container hidden"></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ==================== TOOL 2: MERGE PDF ==================== -->
+    <div id="tool-merge" class="tool-view hidden">
+      <section class="hero">
+        <h1>Gộp nhiều file <span class="text-accent">PDF</span> thành một</h1>
+        <p class="hero-subtitle">Chọn nhiều file PDF, kéo thả hoặc bấm mũi tên để sắp xếp thứ tự ghép, sau đó tải về 1 file PDF hoàn chỉnh.</p>
+      </section>
+
+      <section class="panel single-panel">
+        <div id="mergeDropZone" class="drop-zone" role="button" tabindex="0">
+          <input id="mergeFileInput" type="file" accept=".pdf,application/pdf" multiple hidden />
+          <div class="drop-zone-icon" aria-hidden="true">
+            <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/>
+              <path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/>
             </svg>
           </div>
-          <h3>Chưa có tài liệu nào được chuyển đổi</h3>
-          <p>Chọn một file PDF ở bên trái rồi nhấn <strong>Chuyển đổi sang Word</strong>. Bạn có thể kiểm tra và sửa nhanh lỗi chính tả OCR từng trang trước khi tải file <code>.docx</code>.</p>
-          <div class="feature-pills">
-            <span>Tự nhận diện PDF Scan</span>
-            <span>OCR 10 ngôn ngữ</span>
-            <span>Sửa trực tiếp trước khi tải</span>
-            <span>Không lưu trữ dữ liệu</span>
-          </div>
+          <p class="drop-zone-title">Kéo thả nhiều file PDF vào đây</p>
+          <p class="drop-zone-sub">hoặc <span class="link-like">nhấn để chọn thêm file PDF</span></p>
+          <p class="drop-zone-hint">Có thể chọn nhiều lần để thêm tiếp file vào danh sách</p>
         </div>
 
-        <!-- Dynamic Page Preview List -->
-        <div id="pagesContainer" class="pages-container hidden"></div>
-      </div>
-    </section>
+        <div id="mergeWorkspace" class="tool-body hidden">
+          <div class="tool-toolbar">
+            <div id="mergeSummary" class="toolbar-summary">0 file • 0 trang</div>
+            <div class="toolbar-actions">
+              <button id="mergeAddMoreBtn" class="btn-secondary-sm" type="button">+ Thêm file PDF</button>
+              <button id="mergeClearBtn" class="btn-ghost-sm" type="button">Xóa tất cả</button>
+              <button id="mergeRunBtn" class="btn-success-sm" type="button">Gộp &amp; Tải PDF</button>
+            </div>
+          </div>
+          <div id="mergeList" class="merge-list"></div>
+        </div>
+        <div id="mergeAlert" class="alert-box hidden" role="alert"></div>
+      </section>
+    </div>
+
+    <!-- ==================== TOOL 3: SPLIT PDF ==================== -->
+    <div id="tool-split" class="tool-view hidden">
+      <section class="hero">
+        <h1>Tách file <span class="text-accent">PDF</span> linh hoạt</h1>
+        <p class="hero-subtitle">Tách file PDF theo từng nhóm trang tùy chọn (VD: <code>1-3; 4-6; 7</code>), trích xuất 1 khoảng trang, hoặc tách lẻ từng trang thành file ZIP.</p>
+      </section>
+
+      <section class="panel single-panel">
+        <div id="splitDropZone" class="drop-zone" role="button" tabindex="0">
+          <input id="splitFileInput" type="file" accept=".pdf,application/pdf" hidden />
+          <div class="drop-zone-icon" aria-hidden="true">
+            <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>
+              <line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/>
+              <line x1="8.12" y1="8.12" x2="12" y2="12"/>
+            </svg>
+          </div>
+          <p class="drop-zone-title">Chọn hoặc kéo thả file PDF cần tách</p>
+          <p class="drop-zone-sub">hoặc <span class="link-like">nhấn để chọn file từ máy tính</span></p>
+        </div>
+
+        <div id="splitWorkspace" class="tool-body hidden">
+          <div class="tool-toolbar">
+            <div id="splitSummary" class="toolbar-summary">file.pdf • 0 trang</div>
+            <div class="toolbar-actions">
+              <button id="splitChangeBtn" class="btn-ghost-sm" type="button">Đổi file</button>
+              <button id="splitRunBtn" class="btn-success-sm" type="button">Tách &amp; Tải về</button>
+            </div>
+          </div>
+
+          <div class="split-controls">
+            <div class="segmented-control" role="radiogroup" aria-label="Kiểu tách PDF">
+              <label class="seg-option">
+                <input type="radio" name="splitMode" value="ranges" checked />
+                <span><strong>Tách thành nhiều file</strong><small>Ngăn cách các file bằng dấu chấm phẩy (;)</small></span>
+              </label>
+              <label class="seg-option">
+                <input type="radio" name="splitMode" value="extract" />
+                <span><strong>Trích xuất thành 1 file</strong><small>Giữ các trang đã chọn vào 1 PDF</small></span>
+              </label>
+              <label class="seg-option">
+                <input type="radio" name="splitMode" value="every" />
+                <span><strong>Tách lẻ từng trang</strong><small>Mỗi trang 1 file PDF (nén .zip)</small></span>
+              </label>
+            </div>
+
+            <div id="splitRangeBox" class="form-group" style="margin-top: 14px; margin-bottom: 0;">
+              <label class="form-label" for="splitRangeInput">Nhập các khoảng trang muốn tách</label>
+              <input id="splitRangeInput" class="text-input" type="text" placeholder="VD: 1-2; 3-5; 6 (mỗi nhóm cách nhau bởi dấu ; là 1 file PDF riêng)" />
+              <p id="splitRangeHint" class="field-hint">Nếu có nhiều hơn 1 file đầu ra, trình duyệt sẽ tự đóng gói gọn thành 1 file <code>.zip</code> để tải về trong 1 lần.</p>
+            </div>
+          </div>
+
+          <div id="splitGrid" class="thumb-grid"></div>
+        </div>
+        <div id="splitAlert" class="alert-box hidden" role="alert"></div>
+      </section>
+    </div>
+
+    <!-- ==================== TOOL 4: DELETE PAGES ==================== -->
+    <div id="tool-delete" class="tool-view hidden">
+      <section class="hero">
+        <h1>Xóa trang <span class="text-accent">PDF</span> trực quan</h1>
+        <p class="hero-subtitle">Nhấn trực tiếp vào các trang muốn xóa trên lưới xem trước (hoặc nhập số trang) rồi tải về file PDF đã lọc sạch.</p>
+      </section>
+
+      <section class="panel single-panel">
+        <div id="deleteDropZone" class="drop-zone" role="button" tabindex="0">
+          <input id="deleteFileInput" type="file" accept=".pdf,application/pdf" hidden />
+          <div class="drop-zone-icon" aria-hidden="true">
+            <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+              <path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+            </svg>
+          </div>
+          <p class="drop-zone-title">Chọn hoặc kéo thả file PDF cần xóa trang</p>
+          <p class="drop-zone-sub">hoặc <span class="link-like">nhấn để chọn file từ máy tính</span></p>
+        </div>
+
+        <div id="deleteWorkspace" class="tool-body hidden">
+          <div class="tool-toolbar">
+            <div id="deleteSummary" class="toolbar-summary">0 trang</div>
+            <div class="toolbar-actions">
+              <input id="deleteQuickInput" class="text-input compact-input" type="text" placeholder="Nhập nhanh (VD: 2, 4-5)" />
+              <button id="deleteApplyInputBtn" class="btn-secondary-sm" type="button">Đánh dấu</button>
+              <button id="deleteResetBtn" class="btn-ghost-sm" type="button">Bỏ chọn</button>
+              <button id="deleteChangeBtn" class="btn-ghost-sm" type="button">Đổi file</button>
+              <button id="deleteRunBtn" class="btn-danger-sm" type="button">Xóa trang &amp; Tải PDF</button>
+            </div>
+          </div>
+          <div id="deleteGrid" class="thumb-grid"></div>
+        </div>
+        <div id="deleteAlert" class="alert-box hidden" role="alert"></div>
+      </section>
+    </div>
+
+    <!-- ==================== TOOL 5: ROTATE PAGES ==================== -->
+    <div id="tool-rotate" class="tool-view hidden">
+      <section class="hero">
+        <h1>Xoay trang <span class="text-accent">PDF</span> nhanh chóng</h1>
+        <p class="hero-subtitle">Xoay riêng từng trang bị ngược/nghiêng 90° hoặc xoay đồng loạt toàn bộ tài liệu và xem trước tức thì.</p>
+      </section>
+
+      <section class="panel single-panel">
+        <div id="rotateDropZone" class="drop-zone" role="button" tabindex="0">
+          <input id="rotateFileInput" type="file" accept=".pdf,application/pdf" hidden />
+          <div class="drop-zone-icon" aria-hidden="true">
+            <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+            </svg>
+          </div>
+          <p class="drop-zone-title">Chọn hoặc kéo thả file PDF cần xoay trang</p>
+          <p class="drop-zone-sub">hoặc <span class="link-like">nhấn để chọn file từ máy tính</span></p>
+        </div>
+
+        <div id="rotateWorkspace" class="tool-body hidden">
+          <div class="tool-toolbar">
+            <div id="rotateSummary" class="toolbar-summary">0 trang</div>
+            <div class="toolbar-actions">
+              <button id="rotateAllLeftBtn" class="btn-secondary-sm" type="button">↺ Xoay tất cả trái 90°</button>
+              <button id="rotateAllRightBtn" class="btn-secondary-sm" type="button">↻ Xoay tất cả phải 90°</button>
+              <button id="rotateResetBtn" class="btn-ghost-sm" type="button">Đặt lại</button>
+              <button id="rotateChangeBtn" class="btn-ghost-sm" type="button">Đổi file</button>
+              <button id="rotateRunBtn" class="btn-success-sm" type="button">Lưu &amp; Tải PDF</button>
+            </div>
+          </div>
+          <div id="rotateGrid" class="thumb-grid"></div>
+        </div>
+        <div id="rotateAlert" class="alert-box hidden" role="alert"></div>
+      </section>
+    </div>
+
+    <!-- ==================== TOOL 6: REORDER PAGES ==================== -->
+    <div id="tool-reorder" class="tool-view hidden">
+      <section class="hero">
+        <h1>Sắp xếp thứ tự trang <span class="text-accent">PDF</span></h1>
+        <p class="hero-subtitle">Kéo thả trực tiếp các trang hoặc nhấn nút trái/phải để đổi vị trí, đảo ngược thứ tự và tải về PDF mới.</p>
+      </section>
+
+      <section class="panel single-panel">
+        <div id="reorderDropZone" class="drop-zone" role="button" tabindex="0">
+          <input id="reorderFileInput" type="file" accept=".pdf,application/pdf" hidden />
+          <div class="drop-zone-icon" aria-hidden="true">
+            <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/>
+              <rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>
+            </svg>
+          </div>
+          <p class="drop-zone-title">Chọn hoặc kéo thả file PDF cần sắp xếp lại trang</p>
+          <p class="drop-zone-sub">hoặc <span class="link-like">nhấn để chọn file từ máy tính</span></p>
+        </div>
+
+        <div id="reorderWorkspace" class="tool-body hidden">
+          <div class="tool-toolbar">
+            <div id="reorderSummary" class="toolbar-summary">0 trang — Kéo thả thẻ trang để đổi vị trí</div>
+            <div class="toolbar-actions">
+              <button id="reorderReverseBtn" class="btn-secondary-sm" type="button">⇄ Đảo ngược thứ tự</button>
+              <button id="reorderResetBtn" class="btn-ghost-sm" type="button">Khôi phục gốc</button>
+              <button id="reorderChangeBtn" class="btn-ghost-sm" type="button">Đổi file</button>
+              <button id="reorderRunBtn" class="btn-success-sm" type="button">Lưu thứ tự &amp; Tải PDF</button>
+            </div>
+          </div>
+          <div id="reorderGrid" class="thumb-grid"></div>
+        </div>
+        <div id="reorderAlert" class="alert-box hidden" role="alert"></div>
+      </section>
+    </div>
+
+    <!-- ==================== TOOL 7: SIGN PDF ==================== -->
+    <div id="tool-sign" class="tool-view hidden">
+      <section class="hero">
+        <h1>Ký tên &amp; Chèn chữ ký vào <span class="text-accent">PDF</span></h1>
+        <p class="hero-subtitle">Vẽ chữ ký trực tiếp hoặc tải ảnh chữ ký/con dấu nền trong suốt (PNG), kéo thả chỉnh kích thước đúng vị trí trên trang PDF và xuất file ngay.</p>
+      </section>
+
+      <section class="panel single-panel">
+        <div id="signDropZone" class="drop-zone" role="button" tabindex="0">
+          <input id="signFileInput" type="file" accept=".pdf,application/pdf" hidden />
+          <div class="drop-zone-icon" aria-hidden="true">
+            <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/>
+              <path d="M2 2l7.586 7.586"/>
+            </svg>
+          </div>
+          <p class="drop-zone-title">Chọn hoặc kéo thả file PDF cần ký</p>
+          <p class="drop-zone-sub">hoặc <span class="link-like">nhấn để chọn file từ máy tính</span></p>
+        </div>
+
+        <div id="signWorkspace" class="sign-workspace hidden">
+          <!-- Left: Signature Creator & Controls -->
+          <div class="sign-sidebar">
+            <div class="sign-file-row">
+              <strong id="signFileName" class="file-name">document.pdf</strong>
+              <button id="signChangeBtn" class="btn-ghost-sm" type="button">Đổi file</button>
+            </div>
+
+            <div class="sign-card">
+              <h3 class="sign-card-title">1. Tạo hoặc tải chữ ký</h3>
+              <div class="sign-pad-tools">
+                <div class="ink-colors" role="group" aria-label="Màu mực chữ ký">
+                  <button type="button" class="ink-dot active" data-color="#1d4ed8" style="background:#1d4ed8" title="Mực xanh bút bi"></button>
+                  <button type="button" class="ink-dot" data-color="#0f172a" style="background:#0f172a" title="Mực đen"></button>
+                  <button type="button" class="ink-dot" data-color="#dc2626" style="background:#dc2626" title="Mực đỏ"></button>
+                </div>
+                <label class="stroke-control">
+                  <span>Nét</span>
+                  <input id="signStrokeRange" type="range" min="1.5" max="6" step="0.5" value="2.8" />
+                </label>
+                <button id="signClearPadBtn" class="btn-ghost-sm" type="button">Xóa vẽ</button>
+              </div>
+
+              <canvas id="signPadCanvas" class="sign-pad-canvas" width="360" height="140"></canvas>
+
+              <div class="sign-pad-actions">
+                <button id="signPlaceDrawBtn" class="btn-primary btn-sm-h" type="button">Đặt chữ ký lên trang</button>
+              </div>
+
+              <div class="sign-divider"><span>hoặc tải ảnh chữ ký / con dấu (PNG, JPG)</span></div>
+
+              <input id="signImgInput" type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" hidden />
+              <button id="signUploadImgBtn" class="btn-secondary-sm" style="width:100%; height:38px;" type="button">
+                + Chọn ảnh chữ ký / dấu từ máy
+              </button>
+            </div>
+
+            <div class="sign-card">
+              <h3 class="sign-card-title">2. Chữ ký đã đặt (<span id="signPlacedCount">0</span>)</h3>
+              <p class="field-hint" style="margin-top:0;">Kéo trực tiếp chữ ký trên trang PDF để di chuyển, kéo góc dưới-phải để phóng to/thu nhỏ, bấm <strong>×</strong> để xóa.</p>
+              <div id="signPlacedList" class="sign-placed-list">
+                <div class="muted-empty">Chưa đặt chữ ký nào lên trang.</div>
+              </div>
+            </div>
+
+            <button id="signSaveBtn" class="btn-primary" type="button" disabled>
+              Lưu &amp; Tải PDF đã ký
+            </button>
+            <div id="signAlert" class="alert-box hidden" role="alert"></div>
+          </div>
+
+          <!-- Right: Interactive PDF Page Canvas -->
+          <div class="sign-stage-panel">
+            <div class="sign-page-nav">
+              <button id="signPrevPageBtn" class="btn-secondary-sm" type="button">← Trang trước</button>
+              <span id="signPageIndicator" class="sign-page-indicator">Trang 1 / 1</span>
+              <button id="signNextPageBtn" class="btn-secondary-sm" type="button">Trang sau →</button>
+            </div>
+
+            <div class="sign-stage-scroll">
+              <div id="signStage" class="sign-stage">
+                <canvas id="signPdfCanvas"></canvas>
+                <div id="signOverlayLayer" class="sign-overlay-layer"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
   </main>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <p>PDF2Word OCR — Powered by <strong>PDF.js</strong>, <strong>Tesseract.js</strong> &amp; <strong>docx</strong>.</p>
-      <p class="footer-note">Tất cả tệp tin được xử lý cục bộ trong bộ nhớ trình duyệt của bạn.</p>
+      <p>PDF2Word Suite — Powered by <strong>PDF.js</strong>, <strong>pdf-lib</strong>, <strong>Tesseract.js</strong> &amp; <strong>docx</strong>.</p>
+      <p class="footer-note">Tất cả tệp tin được xử lý cục bộ 100% trong bộ nhớ trình duyệt của bạn.</p>
     </div>
   </footer>
 </body>

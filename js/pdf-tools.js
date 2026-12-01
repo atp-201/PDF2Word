@@ -1,0 +1,921 @@
+/**
+ * pdf-tools.js
+ * 100% browser-based PDF manipulation toolkit powered by pdf-lib, PDF.js, and JSZip:
+ * - Gộp PDF (Merge)
+ * - Tách PDF (Split)
+ * - Xóa trang (Delete pages)
+ * - Xoay trang (Rotate pages)
+ * - Sắp xếp trang (Reorder pages)
+ */
+
+(function () {
+  "use strict";
+
+  /* -------------------- Shared Helpers -------------------- */
+  function formatBytes(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function isPdf(file) {
+    return file && (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"));
+  }
+
+  function stripPdfExt(name) {
+    return (name || "document").replace(/\.pdf$/i, "");
+  }
+
+  function showAlert(el, type, msg) {
+    el.className = `alert-box ${type}`;
+    el.textContent = msg;
+    el.classList.remove("hidden");
+  }
+
+  function hideAlert(el) {
+    el.classList.add("hidden");
+    el.textContent = "";
+  }
+
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  function downloadPdfBytes(bytes, filename) {
+    downloadBlob(new Blob([bytes], { type: "application/pdf" }), filename);
+  }
+
+  function bindDropZone(zone, input, onFiles) {
+    zone.addEventListener("click", () => input.click());
+    zone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        input.click();
+      }
+    });
+
+    input.addEventListener("change", (e) => {
+      if (e.target.files && e.target.files.length > 0) {
+        onFiles(Array.from(e.target.files));
+        input.value = "";
+      }
+    });
+
+    ["dragenter", "dragover"].forEach((evt) => {
+      zone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        zone.classList.add("drag-over");
+      });
+    });
+
+    ["dragleave", "drop"].forEach((evt) => {
+      zone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        zone.classList.remove("drag-over");
+      });
+    });
+
+    zone.addEventListener("drop", (e) => {
+      if (e.dataTransfer?.files?.length) {
+        onFiles(Array.from(e.dataTransfer.files));
+      }
+    });
+  }
+
+  async function renderAllPageThumbnails(arrayBuffer, maxScale = 0.42) {
+    const pdfDoc = await window.PdfConverter.loadPdfDocument(arrayBuffer);
+    const thumbs = [];
+    for (let i = 1; i <= pdfDoc.numPages; i++) {
+      const page = await pdfDoc.getPage(i);
+      const baseVp = page.getViewport({ scale: 1.0 });
+      const scale = Math.min(maxScale, 240 / Math.max(baseVp.width, baseVp.height));
+      const vp = page.getViewport({ scale });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.floor(vp.width));
+      canvas.height = Math.max(1, Math.floor(vp.height));
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      thumbs.push(canvas.toDataURL("image/jpeg", 0.72));
+    }
+    return { numPages: pdfDoc.numPages, thumbs };
+  }
+
+  function ensurePdfLib() {
+    if (!window.PDFLib || !window.PDFLib.PDFDocument) {
+      throw new Error("Thư viện xử lý PDF (pdf-lib) chưa tải xong. Vui lòng kiểm tra mạng và tải lại trang.");
+    }
+    return window.PDFLib;
+  }
+
+  /* ============================================================
+     1. MERGE PDF (Gộp file PDF)
+     ============================================================ */
+  function initMergeTool() {
+    const dropZone = document.getElementById("mergeDropZone");
+    const fileInput = document.getElementById("mergeFileInput");
+    const workspace = document.getElementById("mergeWorkspace");
+    const summary = document.getElementById("mergeSummary");
+    const listEl = document.getElementById("mergeList");
+    const addMoreBtn = document.getElementById("mergeAddMoreBtn");
+    const clearBtn = document.getElementById("mergeClearBtn");
+    const runBtn = document.getElementById("mergeRunBtn");
+    const alertEl = document.getElementById("mergeAlert");
+
+    let items = []; // [{ id, name, size, bytes, pageCount }]
+    let nextId = 1;
+    let dragSrcIdx = null;
+
+    function render() {
+      if (items.length === 0) {
+        workspace.classList.add("hidden");
+        dropZone.classList.remove("hidden");
+        return;
+      }
+
+      dropZone.classList.add("hidden");
+      workspace.classList.remove("hidden");
+      const totalPages = items.reduce((s, it) => s + it.pageCount, 0);
+      summary.textContent = `${items.length} file PDF • Tổng ${totalPages} trang`;
+      runBtn.disabled = items.length < 2;
+
+      listEl.innerHTML = "";
+      items.forEach((item, idx) => {
+        const row = document.createElement("div");
+        row.className = "merge-item";
+        row.draggable = true;
+
+        row.addEventListener("dragstart", () => {
+          dragSrcIdx = idx;
+          row.classList.add("dragging");
+        });
+        row.addEventListener("dragend", () => {
+          dragSrcIdx = null;
+          row.classList.remove("dragging");
+          listEl.querySelectorAll(".drag-target").forEach((n) => n.classList.remove("drag-target"));
+        });
+        row.addEventListener("dragover", (e) => {
+          e.preventDefault();
+          if (dragSrcIdx !== null && dragSrcIdx !== idx) row.classList.add("drag-target");
+        });
+        row.addEventListener("dragleave", () => row.classList.remove("drag-target"));
+        row.addEventListener("drop", (e) => {
+          e.preventDefault();
+          row.classList.remove("drag-target");
+          if (dragSrcIdx !== null && dragSrcIdx !== idx) {
+            const [moved] = items.splice(dragSrcIdx, 1);
+            items.splice(idx, 0, moved);
+            render();
+          }
+        });
+
+        const left = document.createElement("div");
+        left.className = "merge-item-left";
+        left.innerHTML = `
+          <span class="merge-order-num">${idx + 1}</span>
+          <div class="file-meta">
+            <div class="file-name" title="${item.name.replace(/"/g, "&quot;")}"></div>
+            <div class="file-details">${formatBytes(item.size)} • ${item.pageCount} trang</div>
+          </div>
+        `;
+        left.querySelector(".file-name").textContent = item.name;
+
+        const actions = document.createElement("div");
+        actions.className = "merge-item-actions";
+
+        const upBtn = document.createElement("button");
+        upBtn.type = "button";
+        upBtn.className = "mini-btn";
+        upBtn.textContent = "↑";
+        upBtn.title = "Đưa lên trên";
+        upBtn.disabled = idx === 0;
+        upBtn.addEventListener("click", () => {
+          [items[idx - 1], items[idx]] = [items[idx], items[idx - 1]];
+          render();
+        });
+
+        const downBtn = document.createElement("button");
+        downBtn.type = "button";
+        downBtn.className = "mini-btn";
+        downBtn.textContent = "↓";
+        downBtn.title = "Đưa xuống dưới";
+        downBtn.disabled = idx === items.length - 1;
+        downBtn.addEventListener("click", () => {
+          [items[idx + 1], items[idx]] = [items[idx], items[idx + 1]];
+          render();
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "mini-btn danger";
+        delBtn.textContent = "×";
+        delBtn.title = "Xóa khỏi danh sách";
+        delBtn.addEventListener("click", () => {
+          items.splice(idx, 1);
+          render();
+        });
+
+        actions.append(upBtn, downBtn, delBtn);
+        row.append(left, actions);
+        listEl.appendChild(row);
+      });
+    }
+
+    async function addFiles(files) {
+      hideAlert(alertEl);
+      const pdfs = files.filter(isPdf);
+      if (!pdfs.length) {
+        showAlert(alertEl, "error", "Vui lòng chỉ chọn các tệp định dạng PDF (.pdf).");
+        return;
+      }
+
+      try {
+        const { PDFDocument } = ensurePdfLib();
+        for (const f of pdfs) {
+          const buf = await f.arrayBuffer();
+          const doc = await PDFDocument.load(buf.slice(0), { ignoreEncryption: true });
+          items.push({
+            id: nextId++,
+            name: f.name,
+            size: f.size,
+            bytes: buf,
+            pageCount: doc.getPageCount(),
+          });
+        }
+        render();
+      } catch (err) {
+        showAlert(alertEl, "error", `Không thể đọc file PDF: ${err.message}`);
+      }
+    }
+
+    bindDropZone(dropZone, fileInput, addFiles);
+    addMoreBtn.addEventListener("click", () => fileInput.click());
+    clearBtn.addEventListener("click", () => {
+      items = [];
+      hideAlert(alertEl);
+      render();
+    });
+
+    runBtn.addEventListener("click", async () => {
+      if (items.length < 2) {
+        showAlert(alertEl, "warning", "Cần ít nhất 2 file PDF để gộp.");
+        return;
+      }
+      hideAlert(alertEl);
+      runBtn.disabled = true;
+      const oldText = runBtn.textContent;
+      runBtn.textContent = "Đang gộp PDF...";
+
+      try {
+        const { PDFDocument } = ensurePdfLib();
+        const merged = await PDFDocument.create();
+
+        for (const item of items) {
+          const src = await PDFDocument.load(item.bytes.slice(0), { ignoreEncryption: true });
+          const copied = await merged.copyPages(src, src.getPageIndices());
+          copied.forEach((p) => merged.addPage(p));
+        }
+
+        const outBytes = await merged.save();
+        downloadPdfBytes(outBytes, `${stripPdfExt(items[0].name)}_gop-${items.length}-file.pdf`);
+        showAlert(alertEl, "success", `Đã gộp thành công ${items.length} file (${merged.getPageCount()} trang)!`);
+      } catch (err) {
+        showAlert(alertEl, "error", `Lỗi khi gộp PDF: ${err.message}`);
+      } finally {
+        runBtn.disabled = items.length < 2;
+        runBtn.textContent = oldText;
+      }
+    });
+  }
+
+  /* ============================================================
+     2. SPLIT PDF (Tách file PDF)
+     ============================================================ */
+  function initSplitTool() {
+    const dropZone = document.getElementById("splitDropZone");
+    const fileInput = document.getElementById("splitFileInput");
+    const workspace = document.getElementById("splitWorkspace");
+    const summary = document.getElementById("splitSummary");
+    const changeBtn = document.getElementById("splitChangeBtn");
+    const runBtn = document.getElementById("splitRunBtn");
+    const modeRadios = document.querySelectorAll('input[name="splitMode"]');
+    const rangeBox = document.getElementById("splitRangeBox");
+    const rangeInput = document.getElementById("splitRangeInput");
+    const rangeHint = document.getElementById("splitRangeHint");
+    const gridEl = document.getElementById("splitGrid");
+    const alertEl = document.getElementById("splitAlert");
+
+    let cur = null; // { name, bytes, numPages, thumbs }
+
+    function getMode() {
+      for (const r of modeRadios) if (r.checked) return r.value;
+      return "ranges";
+    }
+
+    function syncSplitModeUi() {
+      const m = getMode();
+      if (m === "every") {
+        rangeBox.classList.add("hidden");
+      } else {
+        rangeBox.classList.remove("hidden");
+        if (m === "ranges") {
+          rangeInput.placeholder = "VD: 1-2; 3-5; 6 (mỗi nhóm cách nhau bởi dấu ; là 1 file PDF riêng)";
+          rangeHint.innerHTML =
+            "Mỗi nhóm cách nhau bởi dấu <code>;</code> sẽ xuất thành 1 file PDF riêng (nhiều file sẽ tự nén vào 1 file <code>.zip</code>).";
+        } else {
+          rangeInput.placeholder = "VD: 1-3, 5, 8 (các trang sẽ gộp vào 1 file PDF trích xuất)";
+          rangeHint.textContent = "Các trang bạn nhập sẽ được trích xuất vào 1 file PDF duy nhất.";
+        }
+      }
+    }
+
+    modeRadios.forEach((r) => r.addEventListener("change", syncSplitModeUi));
+
+    async function loadFile(files) {
+      hideAlert(alertEl);
+      const file = files.find(isPdf);
+      if (!file) {
+        showAlert(alertEl, "error", "Vui lòng chọn đúng định dạng tệp PDF (.pdf).");
+        return;
+      }
+
+      try {
+        const bytes = await file.arrayBuffer();
+        const { numPages, thumbs } = await renderAllPageThumbnails(bytes);
+        cur = { name: file.name, bytes, numPages, thumbs };
+
+        dropZone.classList.add("hidden");
+        workspace.classList.remove("hidden");
+        summary.textContent = `${file.name} • ${numPages} trang`;
+        if (numPages >= 2) {
+          const mid = Math.ceil(numPages / 2);
+          rangeInput.value = `1-${mid}; ${mid + 1}-${numPages}`;
+        } else {
+          rangeInput.value = "1";
+        }
+
+        gridEl.innerHTML = "";
+        thumbs.forEach((src, i) => {
+          const card = document.createElement("div");
+          card.className = "thumb-card";
+          card.innerHTML = `
+            <div class="thumb-img-box"><img src="${src}" alt="Trang ${i + 1}" /></div>
+            <div class="thumb-foot"><span class="thumb-label">Trang ${i + 1}</span></div>
+          `;
+          gridEl.appendChild(card);
+        });
+      } catch (err) {
+        showAlert(alertEl, "error", err.message || "Không thể đọc file PDF.");
+      }
+    }
+
+    bindDropZone(dropZone, fileInput, loadFile);
+    changeBtn.addEventListener("click", () => {
+      cur = null;
+      workspace.classList.add("hidden");
+      dropZone.classList.remove("hidden");
+      hideAlert(alertEl);
+    });
+
+    runBtn.addEventListener("click", async () => {
+      if (!cur) return;
+      hideAlert(alertEl);
+      runBtn.disabled = true;
+      const oldText = runBtn.textContent;
+      runBtn.textContent = "Đang tách PDF...";
+
+      try {
+        const { PDFDocument } = ensurePdfLib();
+        const srcDoc = await PDFDocument.load(cur.bytes.slice(0), { ignoreEncryption: true });
+        const base = stripPdfExt(cur.name);
+        const mode = getMode();
+
+        if (mode === "extract") {
+          const pages = window.PdfConverter.parsePageRange(rangeInput.value, cur.numPages);
+          const outDoc = await PDFDocument.create();
+          const copied = await outDoc.copyPages(srcDoc, pages.map((p) => p - 1));
+          copied.forEach((p) => outDoc.addPage(p));
+          downloadPdfBytes(await outDoc.save(), `${base}_trich-xuat.pdf`);
+          showAlert(alertEl, "success", `Đã trích xuất ${pages.length} trang thành file PDF!`);
+        } else if (mode === "every") {
+          if (!window.JSZip) throw new Error("Thư viện JSZip chưa tải xong.");
+          const zip = new window.JSZip();
+          for (let i = 0; i < cur.numPages; i++) {
+            const single = await PDFDocument.create();
+            const [p] = await single.copyPages(srcDoc, [i]);
+            single.addPage(p);
+            const numStr = String(i + 1).padStart(String(cur.numPages).length, "0");
+            zip.file(`${base}_trang-${numStr}.pdf`, await single.save());
+          }
+          const zipBlob = await zip.generateAsync({ type: "blob" });
+          downloadBlob(zipBlob, `${base}_tach-${cur.numPages}-trang.zip`);
+          showAlert(alertEl, "success", `Đã tách lẻ thành ${cur.numPages} file PDF và nén vào file .zip!`);
+        } else {
+          const rawGroups = rangeInput.value
+            .split(";")
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (!rawGroups.length) {
+            throw new Error("Vui lòng nhập ít nhất 1 khoảng trang (VD: 1-2; 3-5).");
+          }
+
+          const parsedGroups = rawGroups.map((g) => window.PdfConverter.parsePageRange(g, cur.numPages));
+
+          if (parsedGroups.length === 1) {
+            const outDoc = await PDFDocument.create();
+            const copied = await outDoc.copyPages(srcDoc, parsedGroups[0].map((p) => p - 1));
+            copied.forEach((p) => outDoc.addPage(p));
+            downloadPdfBytes(await outDoc.save(), `${base}_phan-1.pdf`);
+            showAlert(alertEl, "success", `Đã tách thành công (${parsedGroups[0].length} trang)!`);
+          } else {
+            if (!window.JSZip) throw new Error("Thư viện JSZip chưa tải xong.");
+            const zip = new window.JSZip();
+            for (let gIdx = 0; gIdx < parsedGroups.length; gIdx++) {
+              const outDoc = await PDFDocument.create();
+              const copied = await outDoc.copyPages(srcDoc, parsedGroups[gIdx].map((p) => p - 1));
+              copied.forEach((p) => outDoc.addPage(p));
+              zip.file(`${base}_phan-${gIdx + 1}.pdf`, await outDoc.save());
+            }
+            const zipBlob = await zip.generateAsync({ type: "blob" });
+            downloadBlob(zipBlob, `${base}_tach-${parsedGroups.length}-file.zip`);
+            showAlert(alertEl, "success", `Đã tách thành ${parsedGroups.length} file PDF và đóng gói vào .zip!`);
+          }
+        }
+      } catch (err) {
+        showAlert(alertEl, "error", err.message || "Lỗi khi tách file PDF.");
+      } finally {
+        runBtn.disabled = false;
+        runBtn.textContent = oldText;
+      }
+    });
+  }
+
+  /* ============================================================
+     3. DELETE PAGES (Xóa trang PDF)
+     ============================================================ */
+  function initDeleteTool() {
+    const dropZone = document.getElementById("deleteDropZone");
+    const fileInput = document.getElementById("deleteFileInput");
+    const workspace = document.getElementById("deleteWorkspace");
+    const summary = document.getElementById("deleteSummary");
+    const quickInput = document.getElementById("deleteQuickInput");
+    const applyInputBtn = document.getElementById("deleteApplyInputBtn");
+    const resetBtn = document.getElementById("deleteResetBtn");
+    const changeBtn = document.getElementById("deleteChangeBtn");
+    const runBtn = document.getElementById("deleteRunBtn");
+    const gridEl = document.getElementById("deleteGrid");
+    const alertEl = document.getElementById("deleteAlert");
+
+    let cur = null; // { name, bytes, numPages, thumbs, toDelete: Set<number> }
+
+    function render() {
+      if (!cur) return;
+      const delCount = cur.toDelete.size;
+      const keepCount = cur.numPages - delCount;
+      summary.textContent = `${cur.name} • Chọn xóa ${delCount}/${cur.numPages} trang (còn lại ${keepCount} trang)`;
+      runBtn.disabled = delCount === 0 || keepCount === 0;
+
+      gridEl.innerHTML = "";
+      cur.thumbs.forEach((src, i) => {
+        const pageNum = i + 1;
+        const marked = cur.toDelete.has(pageNum);
+        const card = document.createElement("div");
+        card.className = `thumb-card clickable${marked ? " marked-delete" : ""}`;
+        card.innerHTML = `
+          <div class="thumb-img-box">
+            <img src="${src}" alt="Trang ${pageNum}" />
+            ${marked ? '<div class="delete-stamp"><span>SẼ XÓA</span></div>' : ""}
+          </div>
+          <div class="thumb-foot">
+            <span class="thumb-label">Trang ${pageNum}</span>
+            <span class="thumb-sub" style="color:${marked ? "var(--danger)" : "var(--text-muted)"}">${marked ? "Nhấn để giữ" : "Nhấn để xóa"}</span>
+          </div>
+        `;
+        card.addEventListener("click", () => {
+          if (cur.toDelete.has(pageNum)) cur.toDelete.delete(pageNum);
+          else cur.toDelete.add(pageNum);
+          hideAlert(alertEl);
+          render();
+        });
+        gridEl.appendChild(card);
+      });
+    }
+
+    async function loadFile(files) {
+      hideAlert(alertEl);
+      const file = files.find(isPdf);
+      if (!file) {
+        showAlert(alertEl, "error", "Vui lòng chọn đúng định dạng tệp PDF (.pdf).");
+        return;
+      }
+
+      try {
+        const bytes = await file.arrayBuffer();
+        const { numPages, thumbs } = await renderAllPageThumbnails(bytes);
+        cur = { name: file.name, bytes, numPages, thumbs, toDelete: new Set() };
+        quickInput.value = "";
+        dropZone.classList.add("hidden");
+        workspace.classList.remove("hidden");
+        render();
+      } catch (err) {
+        showAlert(alertEl, "error", err.message || "Không thể đọc file PDF.");
+      }
+    }
+
+    bindDropZone(dropZone, fileInput, loadFile);
+
+    applyInputBtn.addEventListener("click", () => {
+      if (!cur) return;
+      hideAlert(alertEl);
+      try {
+        const pages = window.PdfConverter.parsePageRange(quickInput.value, cur.numPages);
+        pages.forEach((p) => cur.toDelete.add(p));
+        render();
+      } catch (err) {
+        showAlert(alertEl, "error", err.message);
+      }
+    });
+
+    resetBtn.addEventListener("click", () => {
+      if (!cur) return;
+      cur.toDelete.clear();
+      quickInput.value = "";
+      hideAlert(alertEl);
+      render();
+    });
+
+    changeBtn.addEventListener("click", () => {
+      cur = null;
+      workspace.classList.add("hidden");
+      dropZone.classList.remove("hidden");
+      hideAlert(alertEl);
+    });
+
+    runBtn.addEventListener("click", async () => {
+      if (!cur || cur.toDelete.size === 0) return;
+      if (cur.toDelete.size >= cur.numPages) {
+        showAlert(alertEl, "error", "Không thể xóa hết tất cả các trang — cần giữ lại ít nhất 1 trang.");
+        return;
+      }
+      hideAlert(alertEl);
+      runBtn.disabled = true;
+      const oldText = runBtn.textContent;
+      runBtn.textContent = "Đang xóa trang...";
+
+      try {
+        const { PDFDocument } = ensurePdfLib();
+        const srcDoc = await PDFDocument.load(cur.bytes.slice(0), { ignoreEncryption: true });
+        const outDoc = await PDFDocument.create();
+        const keepIndices = [];
+        for (let i = 0; i < cur.numPages; i++) {
+          if (!cur.toDelete.has(i + 1)) keepIndices.push(i);
+        }
+        const copied = await outDoc.copyPages(srcDoc, keepIndices);
+        copied.forEach((p) => outDoc.addPage(p));
+
+        downloadPdfBytes(await outDoc.save(), `${stripPdfExt(cur.name)}_da-xoa-trang.pdf`);
+        showAlert(
+          alertEl,
+          "success",
+          `Đã xóa ${cur.toDelete.size} trang và xuất file PDF mới (${keepIndices.length} trang)!`
+        );
+      } catch (err) {
+        showAlert(alertEl, "error", `Lỗi khi xóa trang: ${err.message}`);
+      } finally {
+        runBtn.disabled = false;
+        runBtn.textContent = oldText;
+      }
+    });
+  }
+
+  /* ============================================================
+     4. ROTATE PAGES (Xoay trang PDF)
+     ============================================================ */
+  function initRotateTool() {
+    const dropZone = document.getElementById("rotateDropZone");
+    const fileInput = document.getElementById("rotateFileInput");
+    const workspace = document.getElementById("rotateWorkspace");
+    const summary = document.getElementById("rotateSummary");
+    const allLeftBtn = document.getElementById("rotateAllLeftBtn");
+    const allRightBtn = document.getElementById("rotateAllRightBtn");
+    const resetBtn = document.getElementById("rotateResetBtn");
+    const changeBtn = document.getElementById("rotateChangeBtn");
+    const runBtn = document.getElementById("rotateRunBtn");
+    const gridEl = document.getElementById("rotateGrid");
+    const alertEl = document.getElementById("rotateAlert");
+
+    let cur = null; // { name, bytes, numPages, thumbs, deltas: number[] }
+
+    function normAngle(deg) {
+      return ((deg % 360) + 360) % 360;
+    }
+
+    function render() {
+      if (!cur) return;
+      const rotatedCount = cur.deltas.filter((d) => normAngle(d) !== 0).length;
+      summary.textContent = `${cur.name} • ${cur.numPages} trang (${rotatedCount} trang đã xoay)`;
+
+      gridEl.innerHTML = "";
+      cur.thumbs.forEach((src, i) => {
+        const deg = normAngle(cur.deltas[i]);
+        const card = document.createElement("div");
+        card.className = "thumb-card";
+
+        const imgBox = document.createElement("div");
+        imgBox.className = "thumb-img-box";
+        const img = document.createElement("img");
+        img.src = src;
+        img.alt = `Trang ${i + 1}`;
+        img.style.transform = `rotate(${deg}deg)`;
+        imgBox.appendChild(img);
+
+        const foot = document.createElement("div");
+        foot.className = "thumb-foot";
+        foot.innerHTML = `<span class="thumb-label">Trang ${i + 1}</span><span class="thumb-sub">${deg ? `${deg}°` : "0°"}</span>`;
+
+        const ctrls = document.createElement("div");
+        ctrls.className = "thumb-controls";
+
+        const leftBtn = document.createElement("button");
+        leftBtn.type = "button";
+        leftBtn.className = "mini-btn";
+        leftBtn.textContent = "↺ -90°";
+        leftBtn.addEventListener("click", () => {
+          cur.deltas[i] = normAngle(cur.deltas[i] - 90);
+          render();
+        });
+
+        const rightBtn = document.createElement("button");
+        rightBtn.type = "button";
+        rightBtn.className = "mini-btn";
+        rightBtn.textContent = "↻ +90°";
+        rightBtn.addEventListener("click", () => {
+          cur.deltas[i] = normAngle(cur.deltas[i] + 90);
+          render();
+        });
+
+        ctrls.append(leftBtn, rightBtn);
+        card.append(imgBox, foot, ctrls);
+        gridEl.appendChild(card);
+      });
+    }
+
+    async function loadFile(files) {
+      hideAlert(alertEl);
+      const file = files.find(isPdf);
+      if (!file) {
+        showAlert(alertEl, "error", "Vui lòng chọn đúng định dạng tệp PDF (.pdf).");
+        return;
+      }
+
+      try {
+        const bytes = await file.arrayBuffer();
+        const { numPages, thumbs } = await renderAllPageThumbnails(bytes);
+        cur = { name: file.name, bytes, numPages, thumbs, deltas: Array(numPages).fill(0) };
+        dropZone.classList.add("hidden");
+        workspace.classList.remove("hidden");
+        render();
+      } catch (err) {
+        showAlert(alertEl, "error", err.message || "Không thể đọc file PDF.");
+      }
+    }
+
+    bindDropZone(dropZone, fileInput, loadFile);
+
+    allLeftBtn.addEventListener("click", () => {
+      if (!cur) return;
+      cur.deltas = cur.deltas.map((d) => normAngle(d - 90));
+      render();
+    });
+    allRightBtn.addEventListener("click", () => {
+      if (!cur) return;
+      cur.deltas = cur.deltas.map((d) => normAngle(d + 90));
+      render();
+    });
+    resetBtn.addEventListener("click", () => {
+      if (!cur) return;
+      cur.deltas = Array(cur.numPages).fill(0);
+      render();
+    });
+    changeBtn.addEventListener("click", () => {
+      cur = null;
+      workspace.classList.add("hidden");
+      dropZone.classList.remove("hidden");
+      hideAlert(alertEl);
+    });
+
+    runBtn.addEventListener("click", async () => {
+      if (!cur) return;
+      hideAlert(alertEl);
+      runBtn.disabled = true;
+      const oldText = runBtn.textContent;
+      runBtn.textContent = "Đang xoay PDF...";
+
+      try {
+        const { PDFDocument, degrees } = ensurePdfLib();
+        const pdfDoc = await PDFDocument.load(cur.bytes.slice(0), { ignoreEncryption: true });
+        const pages = pdfDoc.getPages();
+
+        pages.forEach((p, idx) => {
+          const delta = normAngle(cur.deltas[idx]);
+          if (delta !== 0) {
+            const currentAngle = p.getRotation().angle || 0;
+            p.setRotation(degrees(normAngle(currentAngle + delta)));
+          }
+        });
+
+        downloadPdfBytes(await pdfDoc.save(), `${stripPdfExt(cur.name)}_da-xoay.pdf`);
+        showAlert(alertEl, "success", "Đã lưu và tải xuống file PDF đã xoay trang!");
+      } catch (err) {
+        showAlert(alertEl, "error", `Lỗi khi xoay trang PDF: ${err.message}`);
+      } finally {
+        runBtn.disabled = false;
+        runBtn.textContent = oldText;
+      }
+    });
+  }
+
+  /* ============================================================
+     5. REORDER PAGES (Sắp xếp thứ tự trang PDF)
+     ============================================================ */
+  function initReorderTool() {
+    const dropZone = document.getElementById("reorderDropZone");
+    const fileInput = document.getElementById("reorderFileInput");
+    const workspace = document.getElementById("reorderWorkspace");
+    const summary = document.getElementById("reorderSummary");
+    const reverseBtn = document.getElementById("reorderReverseBtn");
+    const resetBtn = document.getElementById("reorderResetBtn");
+    const changeBtn = document.getElementById("reorderChangeBtn");
+    const runBtn = document.getElementById("reorderRunBtn");
+    const gridEl = document.getElementById("reorderGrid");
+    const alertEl = document.getElementById("reorderAlert");
+
+    let cur = null; // { name, bytes, numPages, thumbs, order: number[] (0-based) }
+    let dragSrcPos = null;
+
+    function render() {
+      if (!cur) return;
+      summary.textContent = `${cur.name} • ${cur.numPages} trang — Kéo thả thẻ hoặc bấm ← / → để đổi vị trí`;
+
+      gridEl.innerHTML = "";
+      cur.order.forEach((origIdx, pos) => {
+        const card = document.createElement("div");
+        card.className = "thumb-card draggable";
+        card.draggable = true;
+
+        card.addEventListener("dragstart", () => {
+          dragSrcPos = pos;
+          card.classList.add("dragging");
+        });
+        card.addEventListener("dragend", () => {
+          dragSrcPos = null;
+          card.classList.remove("dragging");
+          gridEl.querySelectorAll(".drag-target").forEach((n) => n.classList.remove("drag-target"));
+        });
+        card.addEventListener("dragover", (e) => {
+          e.preventDefault();
+          if (dragSrcPos !== null && dragSrcPos !== pos) card.classList.add("drag-target");
+        });
+        card.addEventListener("dragleave", () => card.classList.remove("drag-target"));
+        card.addEventListener("drop", (e) => {
+          e.preventDefault();
+          card.classList.remove("drag-target");
+          if (dragSrcPos !== null && dragSrcPos !== pos) {
+            const [moved] = cur.order.splice(dragSrcPos, 1);
+            cur.order.splice(pos, 0, moved);
+            render();
+          }
+        });
+
+        const imgBox = document.createElement("div");
+        imgBox.className = "thumb-img-box";
+        const img = document.createElement("img");
+        img.src = cur.thumbs[origIdx];
+        img.alt = `Trang gốc ${origIdx + 1}`;
+        imgBox.appendChild(img);
+
+        const foot = document.createElement("div");
+        foot.className = "thumb-foot";
+        foot.innerHTML = `<span class="thumb-label">Vị trí #${pos + 1}</span><span class="thumb-sub">Gốc tr.${origIdx + 1}</span>`;
+
+        const ctrls = document.createElement("div");
+        ctrls.className = "thumb-controls";
+
+        const prevBtn = document.createElement("button");
+        prevBtn.type = "button";
+        prevBtn.className = "mini-btn";
+        prevBtn.textContent = "←";
+        prevBtn.title = "Di chuyển sang trái";
+        prevBtn.disabled = pos === 0;
+        prevBtn.addEventListener("click", () => {
+          [cur.order[pos - 1], cur.order[pos]] = [cur.order[pos], cur.order[pos - 1]];
+          render();
+        });
+
+        const nextBtn = document.createElement("button");
+        nextBtn.type = "button";
+        nextBtn.className = "mini-btn";
+        nextBtn.textContent = "→";
+        nextBtn.title = "Di chuyển sang phải";
+        nextBtn.disabled = pos === cur.order.length - 1;
+        nextBtn.addEventListener("click", () => {
+          [cur.order[pos + 1], cur.order[pos]] = [cur.order[pos], cur.order[pos + 1]];
+          render();
+        });
+
+        ctrls.append(prevBtn, nextBtn);
+        card.append(imgBox, foot, ctrls);
+        gridEl.appendChild(card);
+      });
+    }
+
+    async function loadFile(files) {
+      hideAlert(alertEl);
+      const file = files.find(isPdf);
+      if (!file) {
+        showAlert(alertEl, "error", "Vui lòng chọn đúng định dạng tệp PDF (.pdf).");
+        return;
+      }
+
+      try {
+        const bytes = await file.arrayBuffer();
+        const { numPages, thumbs } = await renderAllPageThumbnails(bytes);
+        cur = {
+          name: file.name,
+          bytes,
+          numPages,
+          thumbs,
+          order: Array.from({ length: numPages }, (_, i) => i),
+        };
+        dropZone.classList.add("hidden");
+        workspace.classList.remove("hidden");
+        render();
+      } catch (err) {
+        showAlert(alertEl, "error", err.message || "Không thể đọc file PDF.");
+      }
+    }
+
+    bindDropZone(dropZone, fileInput, loadFile);
+
+    reverseBtn.addEventListener("click", () => {
+      if (!cur) return;
+      cur.order.reverse();
+      render();
+    });
+
+    resetBtn.addEventListener("click", () => {
+      if (!cur) return;
+      cur.order = Array.from({ length: cur.numPages }, (_, i) => i);
+      render();
+    });
+
+    changeBtn.addEventListener("click", () => {
+      cur = null;
+      workspace.classList.add("hidden");
+      dropZone.classList.remove("hidden");
+      hideAlert(alertEl);
+    });
+
+    runBtn.addEventListener("click", async () => {
+      if (!cur) return;
+      hideAlert(alertEl);
+      runBtn.disabled = true;
+      const oldText = runBtn.textContent;
+      runBtn.textContent = "Đang lưu thứ tự...";
+
+      try {
+        const { PDFDocument } = ensurePdfLib();
+        const srcDoc = await PDFDocument.load(cur.bytes.slice(0), { ignoreEncryption: true });
+        const outDoc = await PDFDocument.create();
+        const copied = await outDoc.copyPages(srcDoc, cur.order);
+        copied.forEach((p) => outDoc.addPage(p));
+
+        downloadPdfBytes(await outDoc.save(), `${stripPdfExt(cur.name)}_da-sap-xep.pdf`);
+        showAlert(alertEl, "success", `Đã lưu và tải xuống file PDF theo thứ tự mới (${cur.order.length} trang)!`);
+      } catch (err) {
+        showAlert(alertEl, "error", `Lỗi khi sắp xếp trang PDF: ${err.message}`);
+      } finally {
+        runBtn.disabled = false;
+        runBtn.textContent = oldText;
+      }
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    initMergeTool();
+    initSplitTool();
+    initDeleteTool();
+    initRotateTool();
+    initReorderTool();
+  });
+})();
