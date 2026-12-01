@@ -1791,10 +1791,358 @@
     return results;
   }
 
+  /**
+   * Load a browser File (JPG, PNG, WebP, BMP) onto a clean white-backed canvas,
+   * automatically honoring EXIF camera orientation via createImageBitmap when available.
+   */
+  async function loadImageFileToCanvas(file, maxEdge = 2400) {
+    let source = null;
+    let srcW = 0;
+    let srcH = 0;
+    let cleanup = null;
+
+    if (typeof global.createImageBitmap === "function") {
+      try {
+        const bitmap = await global.createImageBitmap(file);
+        source = bitmap;
+        srcW = bitmap.width;
+        srcH = bitmap.height;
+        cleanup = () => {
+          try {
+            bitmap.close();
+          } catch (_) {}
+        };
+      } catch (_) {}
+    }
+
+    if (!source) {
+      const url = URL.createObjectURL(file);
+      source = await new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error(`Không thể đọc file ảnh "${file.name}".`));
+        img.src = url;
+      });
+      srcW = source.naturalWidth || source.width;
+      srcH = source.naturalHeight || source.height;
+      cleanup = () => URL.revokeObjectURL(url);
+    }
+
+    try {
+      const longEdge = Math.max(srcW, srcH, 1);
+      const scale = longEdge > maxEdge ? maxEdge / longEdge : 1;
+      const w = Math.max(1, Math.round(srcW * scale));
+      const h = Math.max(1, Math.round(srcH * scale));
+
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, w, h);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(source, 0, 0, w, h);
+
+      // Build lightweight preview thumbnail
+      const thumbScale = Math.min(1, 480 / Math.max(w, h));
+      const thumbCanvas = document.createElement("canvas");
+      thumbCanvas.width = Math.max(1, Math.round(w * thumbScale));
+      thumbCanvas.height = Math.max(1, Math.round(h * thumbScale));
+      const tctx = thumbCanvas.getContext("2d");
+      tctx.fillStyle = "#ffffff";
+      tctx.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
+      tctx.drawImage(canvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
+
+      return {
+        canvas,
+        previewDataUrl: thumbCanvas.toDataURL("image/jpeg", 0.74),
+        orientation: w > h ? "landscape" : "portrait",
+      };
+    } finally {
+      if (cleanup) cleanup();
+    }
+  }
+
+  /**
+   * Normalize uneven lighting / shadows on phone-captured document photos
+   * using fast local background illumination estimation (1/24 downscale-upscale division).
+   */
+  function flattenUnevenLighting(sourceCanvas) {
+    const W = sourceCanvas.width;
+    const H = sourceCanvas.height;
+    if (W < 120 || H < 120) return sourceCanvas;
+
+    const bgW = Math.max(8, Math.round(W / 24));
+    const bgH = Math.max(8, Math.round(H / 24));
+
+    const tiny = document.createElement("canvas");
+    tiny.width = bgW;
+    tiny.height = bgH;
+    const tinyCtx = tiny.getContext("2d");
+    tinyCtx.imageSmoothingEnabled = true;
+    tinyCtx.drawImage(sourceCanvas, 0, 0, bgW, bgH);
+
+    const bg = document.createElement("canvas");
+    bg.width = W;
+    bg.height = H;
+    const bgCtx = bg.getContext("2d", { willReadFrequently: true });
+    bgCtx.imageSmoothingEnabled = true;
+    bgCtx.imageSmoothingQuality = "high";
+    bgCtx.drawImage(tiny, 0, 0, W, H);
+
+    const out = document.createElement("canvas");
+    out.width = W;
+    out.height = H;
+    const outCtx = out.getContext("2d", { willReadFrequently: true });
+    outCtx.drawImage(sourceCanvas, 0, 0);
+
+    const srcData = outCtx.getImageData(0, 0, W, H);
+    const bgData = bgCtx.getImageData(0, 0, W, H).data;
+    const d = srcData.data;
+
+    for (let i = 0; i < d.length; i += 4) {
+      const br = Math.max(50, bgData[i]);
+      const bgVal = Math.max(50, bgData[i + 1]);
+      const bb = Math.max(50, bgData[i + 2]);
+      d[i] = Math.min(255, Math.round((d[i] / br) * 246));
+      d[i + 1] = Math.min(255, Math.round((d[i + 1] / bgVal) * 246));
+      d[i + 2] = Math.min(255, Math.round((d[i + 2] / bb) * 246));
+    }
+
+    outCtx.putImageData(srcData, 0, 0);
+    return out;
+  }
+
+  /**
+   * Convert one or more uploaded image files (JPG, PNG, WebP, BMP) directly to Word pages via OCR
+   */
+  async function convertImageFiles(imageFiles, options, callbacks) {
+    const total = imageFiles.length;
+    const pageNumbers = parsePageRange(options.pageRange, total);
+    const selectedTotal = pageNumbers.length;
+    const languages = options.languages && options.languages.length > 0 ? options.languages : ["vie"];
+    const langString = languages.join("+");
+    const expectVietnamese = languages.includes("vie");
+    const preprocess = options.preprocess !== false;
+    const removeRedStamp = options.removeRedStamp !== false;
+    const detectTables = options.detectTables !== false;
+    const viSpellFix = options.viSpellFix !== false && expectVietnamese;
+    const includeImage = Boolean(options.includeImage);
+
+    const results = [];
+    let currentOcrLogger = null;
+
+    const notify = (pct, status, sub = "") => {
+      if (callbacks && typeof callbacks.onProgress === "function") {
+        callbacks.onProgress(Math.min(100, Math.max(0, Math.round(pct))), status, sub);
+      }
+    };
+
+    const checkCancelled = () => {
+      if (options.signal && options.signal.aborted) {
+        throw new Error("CANCELLED");
+      }
+    };
+
+    for (let idx = 0; idx < selectedTotal; idx++) {
+      checkCancelled();
+
+      const pageNumber = pageNumbers[idx];
+      const file = imageFiles[pageNumber - 1];
+      const basePct = (idx / selectedTotal) * 100;
+      const slicePct = 100 / selectedTotal;
+
+      notify(
+        basePct + slicePct * 0.08,
+        `Đang đọc ảnh ${idx + 1}/${selectedTotal} (${file.name})...`,
+        "Cân bằng ánh sáng chụp, cân thẳng góc nghiêng và nhận diện cấu trúc"
+      );
+
+      const loaded = await loadImageFileToCanvas(file, 2400);
+      checkCancelled();
+
+      let imageBytes = null;
+      let imageWidth = 0;
+      let imageHeight = 0;
+      if (includeImage) {
+        imageBytes = await canvasToJpegBytes(loaded.canvas, 0.82);
+        imageWidth = loaded.canvas.width;
+        imageHeight = loaded.canvas.height;
+      }
+
+      const lightingFixed = preprocess ? flattenUnevenLighting(loaded.canvas) : loaded.canvas;
+      const preprocessed =
+        preprocess || removeRedStamp
+          ? preprocessCanvasForOCR(lightingFixed, {
+              removeRedStamp,
+              enhanceContrast: preprocess,
+            })
+          : lightingFixed;
+
+      const { canvas: ocrCanvas, angleDeg } = deskewCanvas(preprocessed);
+      checkCancelled();
+
+      const tableGrid = detectTables ? detectTableGrid(ocrCanvas) : null;
+
+      currentOcrLogger = (m) => {
+        if (!m || !m.status) return;
+        const p = typeof m.progress === "number" ? m.progress : 0;
+        if (m.status === "loading tesseract core" || m.status === "initializing tesseract") {
+          notify(
+            basePct + slicePct * 0.22,
+            `Ảnh ${idx + 1}/${selectedTotal}: Khởi tạo bộ máy OCR...`,
+            "Lần đầu chạy sẽ tải WebAssembly OCR vào bộ nhớ đệm trình duyệt"
+          );
+        } else if (m.status === "loading language traineddata") {
+          notify(
+            basePct + slicePct * (0.22 + p * 0.2),
+            `Đang tải gói ngôn ngữ OCR (${langString})... ${Math.round(p * 100)}%`,
+            "Dữ liệu chất lượng cao sẽ được cache lại cho các lần sau"
+          );
+        } else if (!tableGrid && m.status === "recognizing text") {
+          notify(
+            basePct + slicePct * (0.42 + p * 0.54),
+            `Đang OCR ảnh ${idx + 1}/${selectedTotal}... ${Math.round(p * 100)}%`,
+            angleDeg
+              ? `Đã tự cân thẳng ảnh ${angleDeg > 0 ? "+" : ""}${angleDeg}°`
+              : `Đang nhận diện ký tự (${langString.replace(/\+/g, " + ")})`
+          );
+        }
+      };
+
+      const worker = await getOcrWorker(langString, (msg) => {
+        if (currentOcrLogger) currentOcrLogger(msg);
+      });
+      checkCancelled();
+
+      let pageResult;
+
+      if (tableGrid) {
+        const numRows = tableGrid.rowYs.length - 1;
+        const numCols = tableGrid.colXs.length - 1;
+
+        notify(
+          basePct + slicePct * 0.35,
+          `Ảnh ${idx + 1}: Phát hiện bảng ${numRows} hàng × ${numCols} cột`,
+          "Đang OCR từng ô để giữ nguyên cấu trúc bảng Word..."
+        );
+
+        const tableRes = await ocrPageWithTable(
+          worker,
+          ocrCanvas,
+          tableGrid,
+          viSpellFix,
+          expectVietnamese,
+          (doneCells, totalCells, curRow, totalRows) => {
+            const cellFrac = doneCells / Math.max(1, totalCells);
+            notify(
+              basePct + slicePct * (0.35 + cellFrac * 0.62),
+              `Ảnh ${idx + 1}: OCR bảng (${doneCells}/${totalCells} ô — hàng ${curRow}/${totalRows})`,
+              `Phát hiện bảng ${numRows}×${numCols}`
+            );
+          },
+          checkCancelled
+        );
+
+        const topNum = extractTopPageNumber(tableRes.headerParagraphs);
+        let detectedNum = topNum.detectedPageNumber;
+        if (detectedNum === null) {
+          detectedNum = await detectTopCenterPageNumberFromCanvas(worker, ocrCanvas);
+          checkCancelled();
+        }
+        const cleanHeaderParagraphs = topNum.remainingParagraphs;
+        const tablePlain = tableRes.table.rows.map((r) => r.map((c) => c.replace(/\n/g, " ")).join(" | ")).join("\n");
+        const rawParts = [];
+        if (cleanHeaderParagraphs.length) rawParts.push(cleanHeaderParagraphs.map((p) => p.text).join("\n\n"));
+        if (tablePlain) rawParts.push(tablePlain);
+        if (tableRes.footerParagraphs.length) rawParts.push(tableRes.footerParagraphs.map((p) => p.text).join("\n\n"));
+        const cleanTableRaw = rawParts.join("\n\n");
+
+        pageResult = {
+          pageNumber,
+          detectedPageNumber: detectedNum,
+          orientation: loaded.orientation,
+          method: "ocr",
+          methodNote: `Ảnh • Bảng ${numRows}×${numCols}`,
+          confidence: tableRes.confidence,
+          reviewWarnings: tableRes.reviewWarnings,
+          paragraphs: [],
+          headerParagraphs: cleanHeaderParagraphs,
+          footerParagraphs: tableRes.footerParagraphs,
+          table: tableRes.table,
+          rawText: cleanTableRaw,
+          editedText: cleanTableRaw,
+          isEdited: false,
+          previewDataUrl: loaded.previewDataUrl,
+          imageBytes,
+          imageWidth,
+          imageHeight,
+        };
+      } else {
+        await worker.setParameters({ tessedit_pageseg_mode: "3", tessedit_char_whitelist: "" });
+        const { data } = await worker.recognize(ocrCanvas, {}, { blocks: true });
+        checkCancelled();
+
+        const parsed = parseOcrDataToParagraphs(data, ocrCanvas.width);
+        parsed.paragraphs.forEach((p) => {
+          p.text = postProcessText(p.text, viSpellFix, false);
+        });
+        const topNum = extractTopPageNumber(parsed.paragraphs.filter((p) => p.text));
+        let detectedNum = topNum.detectedPageNumber;
+        if (detectedNum === null) {
+          detectedNum = await detectTopCenterPageNumberFromCanvas(worker, ocrCanvas);
+          checkCancelled();
+        }
+        const cleanedParagraphs = topNum.remainingParagraphs;
+        const cleanedRawText = cleanedParagraphs.map((p) => p.text).join("\n\n");
+        const confidence = typeof data.confidence === "number" ? Math.round(data.confidence) : null;
+
+        pageResult = {
+          pageNumber,
+          detectedPageNumber: detectedNum,
+          orientation: loaded.orientation,
+          method: "ocr",
+          methodNote: "OCR Ảnh",
+          confidence,
+          reviewWarnings: [],
+          paragraphs: cleanedParagraphs,
+          headerParagraphs: [],
+          footerParagraphs: [],
+          table: null,
+          rawText: cleanedRawText,
+          editedText: cleanedRawText,
+          isEdited: false,
+          previewDataUrl: loaded.previewDataUrl,
+          imageBytes,
+          imageWidth,
+          imageHeight,
+        };
+      }
+
+      results.push(pageResult);
+
+      if (callbacks && typeof callbacks.onPageComplete === "function") {
+        callbacks.onPageComplete(pageResult, idx + 1, selectedTotal);
+      }
+
+      notify(
+        ((idx + 1) / selectedTotal) * 100,
+        `Hoàn tất ảnh ${idx + 1}/${selectedTotal}`,
+        pageResult.table
+          ? `Đã nhận diện bảng ${pageResult.table.rows.length}×${pageResult.table.colWidthsPct.length}`
+          : "Đã nhận diện văn bản từ ảnh"
+      );
+    }
+
+    return results;
+  }
+
   global.PdfConverter = {
     loadPdfDocument,
     parsePageRange,
     convertPdfPages,
+    convertImageFiles,
     terminateOcrWorker,
   };
 })(window);

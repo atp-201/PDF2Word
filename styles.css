@@ -339,6 +339,10 @@ html, body {
   justify-content: center;
 }
 
+.file-badge.img {
+  background: #2563eb;
+}
+
 .file-meta {
   min-width: 0;
 }

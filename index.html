@@ -73,10 +73,10 @@
   <main class="container main-content">
     <!-- Hero Header -->
     <section class="hero">
-      <h1>Chuyển PDF &amp; PDF Scan sang <span class="text-accent">Word (.docx)</span></h1>
+      <h1>Chuyển PDF, PDF Scan &amp; Ảnh sang <span class="text-accent">Word (.docx)</span></h1>
       <p class="hero-subtitle">
-        Tự động nhận diện trang văn bản gốc và trang ảnh scan bằng công nghệ OCR đa ngôn ngữ.
-        Xem trước, chỉnh sửa trực tiếp và tải về file Word mà không cần tải tài liệu lên máy chủ.
+        Tự động nhận diện văn bản gốc, PDF scan và ảnh chụp tài liệu (JPG, PNG) bằng OCR đa ngôn ngữ.
+        Xuất file Word chuẩn thể thức A4, xem trước và chỉnh sửa trực tiếp trên trình duyệt.
       </p>
     </section>
 
@@ -85,8 +85,8 @@
       <!-- Left Column: Upload & Settings -->
       <div class="panel">
         <!-- Drop Zone -->
-        <div id="dropZone" class="drop-zone" role="button" tabindex="0" aria-label="Chọn hoặc kéo thả file PDF vào đây">
-          <input id="fileInput" type="file" accept=".pdf,application/pdf" hidden />
+        <div id="dropZone" class="drop-zone" role="button" tabindex="0" aria-label="Chọn hoặc kéo thả file PDF hoặc ảnh vào đây">
+          <input id="fileInput" type="file" accept=".pdf,application/pdf,image/jpeg,image/png,image/webp,image/bmp,.jpg,.jpeg,.png,.webp,.bmp" multiple hidden />
           <div class="drop-zone-icon" aria-hidden="true">
             <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
@@ -94,15 +94,15 @@
               <line x1="12" y1="3" x2="12" y2="15"/>
             </svg>
           </div>
-          <p class="drop-zone-title">Kéo thả file PDF vào đây</p>
-          <p class="drop-zone-sub">hoặc <span class="link-like">nhấn để chọn file từ máy tính</span></p>
-          <p class="drop-zone-hint">Hỗ trợ PDF văn bản, PDF ảnh scan và PDF hỗn hợp • Không giới hạn số lượt</p>
+          <p class="drop-zone-title">Kéo thả file PDF hoặc Ảnh vào đây</p>
+          <p class="drop-zone-sub">hoặc <span class="link-like">nhấn để chọn từ máy tính / điện thoại</span></p>
+          <p class="drop-zone-hint">Hỗ trợ PDF văn bản, PDF scan và chọn nhiều ảnh (JPG, PNG, WebP) cùng lúc</p>
         </div>
 
         <!-- Selected File Banner (hidden until file selected) -->
         <div id="fileCard" class="file-card hidden">
           <div class="file-card-left">
-            <div class="file-badge">PDF</div>
+            <div id="fileBadge" class="file-badge">PDF</div>
             <div class="file-meta">
               <div id="fileName" class="file-name" title="">document.pdf</div>
               <div id="fileDetails" class="file-details">0 KB • Đang đọc thông tin...</div>

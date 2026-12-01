@@ -8,7 +8,9 @@
   "use strict";
 
   const state = {
+    inputType: null, // 'pdf' | 'images'
     file: null,
+    imageFiles: [],
     pdfDoc: null,
     pages: [],
     isProcessing: false,
@@ -21,6 +23,7 @@
     dropZone: document.getElementById("dropZone"),
     fileInput: document.getElementById("fileInput"),
     fileCard: document.getElementById("fileCard"),
+    fileBadge: document.getElementById("fileBadge"),
     fileName: document.getElementById("fileName"),
     fileDetails: document.getElementById("fileDetails"),
     removeFileBtn: document.getElementById("removeFileBtn"),
@@ -196,17 +199,64 @@
     el.statsStrip.classList.remove("hidden");
   }
 
-  /* -------------------- File Handling -------------------- */
-  async function handleFileSelection(file) {
-    if (!file) return;
+  /* -------------------- File Handling (PDF & Images) -------------------- */
+  function isPdfFile(file) {
+    return file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+  }
+
+  function isImageFile(file) {
+    return (
+      (file.type && file.type.startsWith("image/")) ||
+      /\.(jpe?g|png|webp|bmp)$/i.test(file.name)
+    );
+  }
+
+  async function handleFilesSelection(fileList) {
+    if (!fileList || fileList.length === 0) return;
     hideAlert();
 
-    const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-    if (!isPdf) {
-      showAlert("error", "Vui lòng chọn đúng định dạng tệp PDF (.pdf).");
+    const files = Array.from(fileList);
+    const pdfs = files.filter(isPdfFile);
+    const images = files.filter(isImageFile);
+
+    if (pdfs.length === 0 && images.length === 0) {
+      showAlert("error", "Vui lòng chọn file PDF (.pdf) hoặc file ảnh (.jpg, .png, .webp, .bmp).");
       return;
     }
 
+    // Handle image file(s)
+    if (images.length > 0 && pdfs.length === 0) {
+      images.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+      const totalBytes = images.reduce((s, f) => s + f.size, 0);
+
+      state.inputType = "images";
+      state.file = images[0];
+      state.imageFiles = images;
+      state.pdfDoc = null;
+      resetPreview();
+
+      el.dropZone.classList.add("hidden");
+      el.fileCard.classList.remove("hidden");
+      el.fileBadge.textContent = "IMG";
+      el.fileBadge.className = "file-badge img";
+
+      if (images.length === 1) {
+        el.fileName.textContent = images[0].name;
+        el.fileName.title = images[0].name;
+        el.fileDetails.textContent = `${formatFileSize(totalBytes)} • 1 ảnh (OCR sang Word)`;
+      } else {
+        el.fileName.textContent = `${images.length} ảnh (${images[0].name}...)`;
+        el.fileName.title = images.map((f) => f.name).join(", ");
+        el.fileDetails.textContent = `${formatFileSize(totalBytes)} • ${images.length} trang ảnh (gộp thành 1 file Word)`;
+      }
+
+      el.pageRangeInput.placeholder = `Tất cả 1–${images.length} (VD: 1-3)`;
+      el.convertBtn.disabled = false;
+      return;
+    }
+
+    // Handle PDF file
+    const file = pdfs[0];
     if (file.size > 60 * 1024 * 1024) {
       showAlert(
         "warning",
@@ -214,12 +264,16 @@
       );
     }
 
+    state.inputType = "pdf";
     state.file = file;
+    state.imageFiles = [];
     state.pdfDoc = null;
     resetPreview();
 
     el.dropZone.classList.add("hidden");
     el.fileCard.classList.remove("hidden");
+    el.fileBadge.textContent = "PDF";
+    el.fileBadge.className = "file-badge";
     el.fileName.textContent = file.name;
     el.fileName.title = file.name;
     el.fileDetails.textContent = `${formatFileSize(file.size)} • Đang phân tích số trang...`;
@@ -241,7 +295,9 @@
 
   function clearSelectedFile() {
     if (state.isProcessing) return;
+    state.inputType = null;
     state.file = null;
+    state.imageFiles = [];
     state.pdfDoc = null;
     el.fileInput.value = "";
     el.fileCard.classList.add("hidden");
@@ -437,19 +493,24 @@
 
   /* -------------------- Conversion Flow -------------------- */
   async function startConversion() {
-    if (!state.pdfDoc || state.isProcessing) return;
+    const hasInput =
+      (state.inputType === "pdf" && state.pdfDoc) ||
+      (state.inputType === "images" && state.imageFiles.length > 0);
+    if (!hasInput || state.isProcessing) return;
     hideAlert();
 
     const mode = getSelectedMode();
     const languages = getSelectedLanguages();
+    const isImages = state.inputType === "images";
 
-    if (mode !== "text" && languages.length === 0) {
+    if ((isImages || mode !== "text") && languages.length === 0) {
       showAlert("error", "Vui lòng chọn ít nhất 1 ngôn ngữ OCR trước khi chuyển đổi.");
       return;
     }
 
+    const totalSourcePages = isImages ? state.imageFiles.length : state.pdfDoc.numPages;
     try {
-      window.PdfConverter.parsePageRange(el.pageRangeInput.value, state.pdfDoc.numPages);
+      window.PdfConverter.parsePageRange(el.pageRangeInput.value, totalSourcePages);
     } catch (err) {
       showAlert("error", err.message);
       return;
@@ -468,30 +529,32 @@
     setProgress(2, "Đang khởi chạy quá trình chuyển đổi...", "");
 
     try {
-      const convertedPages = await window.PdfConverter.convertPdfPages(
-        state.pdfDoc,
-        {
-          mode,
-          languages,
-          pageRange: el.pageRangeInput.value,
-          ocrScale: Number(el.dpiSelect.value) || 2.8,
-          preprocess: el.preprocessToggle.checked,
-          removeRedStamp: el.removeRedStampToggle.checked,
-          detectTables: el.detectTablesToggle.checked,
-          viSpellFix: el.viSpellFixToggle.checked,
-          includeImage: el.includeImageToggle.checked,
-          signal: state.abortController.signal,
+      const commonOptions = {
+        mode,
+        languages,
+        pageRange: el.pageRangeInput.value,
+        ocrScale: Number(el.dpiSelect.value) || 2.8,
+        preprocess: el.preprocessToggle.checked,
+        removeRedStamp: el.removeRedStampToggle.checked,
+        detectTables: el.detectTablesToggle.checked,
+        viSpellFix: el.viSpellFixToggle.checked,
+        includeImage: el.includeImageToggle.checked,
+        signal: state.abortController.signal,
+      };
+
+      const callbacks = {
+        onProgress: (pct, status, sub) => setProgress(pct, status, sub),
+        onPageComplete: (page) => {
+          state.pages.push(page);
+          appendPageCard(page);
+          const elapsed = (performance.now() - state.startTime) / 1000;
+          updateStats(elapsed);
         },
-        {
-          onProgress: (pct, status, sub) => setProgress(pct, status, sub),
-          onPageComplete: (page) => {
-            state.pages.push(page);
-            appendPageCard(page);
-            const elapsed = (performance.now() - state.startTime) / 1000;
-            updateStats(elapsed);
-          },
-        }
-      );
+      };
+
+      const convertedPages = isImages
+        ? await window.PdfConverter.convertImageFiles(state.imageFiles, commonOptions, callbacks)
+        : await window.PdfConverter.convertPdfPages(state.pdfDoc, commonOptions, callbacks);
 
       state.pages = convertedPages;
       const elapsedSec = (performance.now() - state.startTime) / 1000;
@@ -524,7 +587,10 @@
     } finally {
       state.isProcessing = false;
       state.abortController = null;
-      el.convertBtn.disabled = !state.pdfDoc;
+      const ready =
+        (state.inputType === "pdf" && Boolean(state.pdfDoc)) ||
+        (state.inputType === "images" && state.imageFiles.length > 0);
+      el.convertBtn.disabled = !ready;
       el.removeFileBtn.disabled = false;
       el.cancelBtn.classList.add("hidden");
     }
@@ -552,7 +618,7 @@
     el.downloadDocxBtn.textContent = "Đang tạo .docx...";
 
     try {
-      const baseName = (state.file?.name || "document").replace(/\.pdf$/i, "");
+      const baseName = (state.file?.name || "document").replace(/\.(pdf|jpe?g|png|webp|bmp)$/i, "");
       const blob = await window.DocxBuilder.generateDocxBlob(state.pages, {
         title: baseName,
         fontFamily: el.fontSelect.value,
@@ -611,8 +677,8 @@
     });
 
     el.fileInput.addEventListener("change", (e) => {
-      if (e.target.files && e.target.files[0]) {
-        handleFileSelection(e.target.files[0]);
+      if (e.target.files && e.target.files.length > 0) {
+        handleFilesSelection(e.target.files);
       }
     });
 
@@ -633,8 +699,8 @@
     });
 
     el.dropZone.addEventListener("drop", (e) => {
-      const file = e.dataTransfer?.files?.[0];
-      if (file) handleFileSelection(file);
+      const files = e.dataTransfer?.files;
+      if (files && files.length > 0) handleFilesSelection(files);
     });
 
     el.removeFileBtn.addEventListener("click", clearSelectedFile);
