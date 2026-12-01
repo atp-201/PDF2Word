@@ -1,8 +1,8 @@
 /**
  * converter.js
  * Core 100% browser-based PDF analysis, digital text layout extraction (PDF.js),
- * broken embedded OCR layer detection, red-stamp removal, table grid detection,
- * and multi-language cell-by-cell / full-page OCR engine (Tesseract.js v5).
+ * broken embedded OCR layer detection, red-stamp removal, automatic scan deskewing,
+ * robust table grid detection, and multi-language cell-by-cell / full-page OCR (Tesseract.js v5).
  */
 
 (function (global) {
@@ -116,8 +116,8 @@
 
   /**
    * Preprocess scanned page image for high-accuracy Vietnamese & multilingual OCR:
-   * 1. Optional Red Stamp Removal: removes red/pink official stamps (R clearly > G & B)
-   *    while keeping black text and blue pen handwriting intact.
+   * 1. Red Stamp Removal: removes red/pink official stamps (R clearly > G & B)
+   *    while preserving black text and blue pen handwriting.
    * 2. Grayscale conversion + gentle percentile contrast stretch (preserves fine Vietnamese diacritics).
    */
   function preprocessCanvasForOCR(sourceCanvas, options = {}) {
@@ -141,11 +141,9 @@
       let g = data[i + 1];
       let b = data[i + 2];
 
-      // Remove red/crimson/pink stamp ink while keeping dark black text & blue ink
       if (removeRedStamp) {
         const rg = r - g;
         const rb = r - b;
-        // Distinct red/magenta seal ink (not dark black text where r,g,b are all low)
         if (r > 95 && rg > 24 && rb > 20 && (r > 130 || (rg > 32 && rb > 28))) {
           r = 255;
           g = 255;
@@ -196,7 +194,7 @@
         const scale = 255 / range;
         for (let i = 0; i < len; i += 4) {
           let val = (data[i] - minVal) * scale;
-          if (val > 228) val = 255;
+          if (val > 234) val = 255;
           else if (val < 0) val = 0;
           const clamped = Math.round(val);
           data[i] = clamped;
@@ -211,34 +209,196 @@
   }
 
   /**
-   * Crop a rectangular region from a canvas and add clean white padding around it
-   * (Tesseract LSTM performs substantially better with generous white margins)
+   * Automatically detect and correct small scan tilt (-3.5° to +3.5°)
+   * using fast horizontal projection profile variance on a downscaled copy.
+   * Straightening skewed scans dramatically improves both table column detection and OCR accuracy.
    */
-  function cropCanvasWithPadding(sourceCanvas, x, y, w, h, padding = 18) {
+  function deskewCanvas(sourceCanvas) {
+    const W = sourceCanvas.width;
+    const H = sourceCanvas.height;
+    if (W < 300 || H < 300) return { canvas: sourceCanvas, angleDeg: 0 };
+
+    // Downscale to ~680px max dimension for fast projection scoring (~20ms)
+    const maxDim = 680;
+    const scale = Math.min(1, maxDim / Math.max(W, H));
+    const sw = Math.max(1, Math.round(W * scale));
+    const sh = Math.max(1, Math.round(H * scale));
+
+    const small = document.createElement("canvas");
+    small.width = sw;
+    small.height = sh;
+    const sctx = small.getContext("2d", { willReadFrequently: true });
+    sctx.drawImage(sourceCanvas, 0, 0, sw, sh);
+
+    const imgData = sctx.getImageData(0, 0, sw, sh).data;
+    const ptsX = [];
+    const ptsY = [];
+    const cx = sw / 2;
+    const cy = sh / 2;
+    const marginX = Math.floor(sw * 0.03);
+    const marginY = Math.floor(sh * 0.03);
+
+    // Collect dark ink points (step 2px for speed)
+    for (let y = marginY; y < sh - marginY; y += 2) {
+      const rowOff = y * sw * 4;
+      for (let x = marginX; x < sw - marginX; x += 2) {
+        const idx = rowOff + x * 4;
+        if (imgData[idx] + imgData[idx + 1] + imgData[idx + 2] < 570) {
+          ptsX.push(x - cx);
+          ptsY.push(y - cy);
+        }
+      }
+    }
+
+    if (ptsX.length < 150) {
+      return { canvas: sourceCanvas, angleDeg: 0 };
+    }
+
+    const histSize = sh + Math.ceil(sw * 0.15) * 2 + 10;
+    const histOffset = Math.floor(histSize / 2);
+    const hist = new Uint32Array(histSize);
+
+    function scoreAngleDeg(deg) {
+      hist.fill(0);
+      const rad = (deg * Math.PI) / 180;
+      const cosA = Math.cos(rad);
+      const sinA = Math.sin(rad);
+
+      for (let i = 0; i < ptsX.length; i++) {
+        // Projection y' = y*cos(theta) - x*sin(theta) matches ctx.rotate(-theta)
+        const py = Math.round(ptsY[i] * cosA - ptsX[i] * sinA) + histOffset;
+        if (py >= 0 && py < histSize) {
+          hist[py]++;
+        }
+      }
+
+      let score = 0;
+      for (let i = 0; i < histSize; i++) {
+        const v = hist[i];
+        if (v > 0) score += v * v;
+      }
+      return score;
+    }
+
+    // 1. Coarse search: -3.2° to +3.2° step 0.4°
+    let bestAngle = 0;
+    let bestScore = scoreAngleDeg(0);
+
+    for (let a = -3.2; a <= 3.21; a += 0.4) {
+      const s = scoreAngleDeg(a);
+      if (s > bestScore) {
+        bestScore = s;
+        bestAngle = a;
+      }
+    }
+
+    // 2. Fine search: around bestAngle ±0.5° step 0.1°
+    const coarseBest = bestAngle;
+    for (let a = coarseBest - 0.5; a <= coarseBest + 0.51; a += 0.1) {
+      const s = scoreAngleDeg(a);
+      if (s > bestScore) {
+        bestScore = s;
+        bestAngle = a;
+      }
+    }
+
+    bestAngle = Math.round(bestAngle * 10) / 10;
+    const zeroScore = scoreAngleDeg(0);
+
+    // Only rotate if the tilt is meaningful (>= 0.2°) and clearly improves alignment (>= 2% gain)
+    if (Math.abs(bestAngle) < 0.2 || bestScore < zeroScore * 1.02) {
+      return { canvas: sourceCanvas, angleDeg: 0 };
+    }
+
+    const rotated = document.createElement("canvas");
+    rotated.width = W;
+    rotated.height = H;
+    const rctx = rotated.getContext("2d", { willReadFrequently: true });
+    rctx.fillStyle = "#ffffff";
+    rctx.fillRect(0, 0, W, H);
+    rctx.imageSmoothingEnabled = true;
+    rctx.imageSmoothingQuality = "high";
+    rctx.translate(W / 2, H / 2);
+    rctx.rotate((-bestAngle * Math.PI) / 180);
+    rctx.drawImage(sourceCanvas, -W / 2, -H / 2);
+
+    return { canvas: rotated, angleDeg: bestAngle };
+  }
+
+  /**
+   * Crop a rectangular region, optionally scrub residual edge border lines,
+   * optionally upscale slightly for tiny table text, and add generous white padding.
+   */
+  function cropCanvasWithPadding(sourceCanvas, x, y, w, h, padding = 20, upscale = 1.0, scrubEdges = false) {
     const sx = Math.max(0, Math.floor(x));
     const sy = Math.max(0, Math.floor(y));
     const sw = Math.min(sourceCanvas.width - sx, Math.max(1, Math.floor(w)));
     const sh = Math.min(sourceCanvas.height - sy, Math.max(1, Math.floor(h)));
 
+    // First extract exact crop so we can scrub residual grid lines on the outer rim
+    const raw = document.createElement("canvas");
+    raw.width = sw;
+    raw.height = sh;
+    const rawCtx = raw.getContext("2d", { willReadFrequently: true });
+    rawCtx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+
+    if (scrubEdges && sw > 12 && sh > 12) {
+      const img = rawCtx.getImageData(0, 0, sw, sh);
+      const d = img.data;
+      const rim = 5;
+
+      // Scrub dark horizontal border fragments touching top or bottom rim
+      for (const yy of [...Array(rim).keys(), ...Array(rim).keys().map((k) => sh - 1 - k)]) {
+        let darkCount = 0;
+        for (let xx = 0; xx < sw; xx++) {
+          const i = (yy * sw + xx) * 4;
+          if (d[i] < 195) darkCount++;
+        }
+        if (darkCount > sw * 0.55) {
+          for (let xx = 0; xx < sw; xx++) {
+            const i = (yy * sw + xx) * 4;
+            d[i] = d[i + 1] = d[i + 2] = 255;
+          }
+        }
+      }
+
+      // Scrub dark vertical border fragments touching left or right rim
+      for (const xx of [...Array(rim).keys(), ...Array(rim).keys().map((k) => sw - 1 - k)]) {
+        let darkCount = 0;
+        for (let yy = 0; yy < sh; yy++) {
+          const i = (yy * sw + xx) * 4;
+          if (d[i] < 195) darkCount++;
+        }
+        if (darkCount > sh * 0.55) {
+          for (let yy = 0; yy < sh; yy++) {
+            const i = (yy * sw + xx) * 4;
+            d[i] = d[i + 1] = d[i + 2] = 255;
+          }
+        }
+      }
+
+      rawCtx.putImageData(img, 0, 0);
+    }
+
+    const dw = Math.max(1, Math.round(sw * upscale));
+    const dh = Math.max(1, Math.round(sh * upscale));
     const canvas = document.createElement("canvas");
-    canvas.width = sw + padding * 2;
-    canvas.height = sh + padding * 2;
+    canvas.width = dw + padding * 2;
+    canvas.height = dh + padding * 2;
 
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(sourceCanvas, sx, sy, sw, sh, padding, padding, sw, sh);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(raw, 0, 0, sw, sh, padding, padding, dw, dh);
     return canvas;
   }
 
-  /**
-   * Quick check whether a cropped canvas region actually contains dark ink
-   */
-  function hasSignificantInk(canvas, threshold = 185, minDarkPixels = 16) {
+  function hasSignificantInk(canvas, threshold = 190, minDarkPixels = 14) {
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
     let count = 0;
-    // Sample every 2nd pixel for speed
     for (let i = 0; i < data.length; i += 8) {
       if (data[i] < threshold && data[i + 1] < threshold && data[i + 2] < threshold) {
         count++;
@@ -249,8 +409,9 @@
   }
 
   /**
-   * Detect ruled table grid lines on a scanned or rendered page canvas.
-   * Returns { tableX0, tableX1, tableY0, tableY1, colXs, rowYs } or null if no bordered table is present.
+   * Detect ruled table grid lines on a deskewed page canvas.
+   * Uses long-run morphological line detection so even thin/faint gray inner column dividers
+   * are detected reliably without ever confusing normal text columns for vertical borders.
    */
   function detectTableGrid(canvas) {
     const W = canvas.width;
@@ -260,13 +421,13 @@
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     const data = ctx.getImageData(0, 0, W, H).data;
 
-    // Build compact binary dark map (1 = dark ink/line, 0 = white)
+    // Soft threshold (avg < 205) so thin anti-aliased gray scanned grid lines remain connected
     const dark = new Uint8Array(W * H);
     for (let p = 0, i = 0; i < data.length; p++, i += 4) {
-      dark[p] = (data[i] + data[i + 1] + data[i + 2]) < 540 ? 1 : 0; // avg < 180
+      dark[p] = data[i] + data[i + 1] + data[i + 2] < 615 ? 1 : 0;
     }
 
-    // 1. Find long horizontal dark lines (allowing tiny 5px scan breaks)
+    // 1. Find long horizontal grid lines
     const minHRun = Math.floor(W * 0.45);
     const hCandidates = [];
     const marginX = Math.floor(W * 0.015);
@@ -280,18 +441,20 @@
       let bestEnd = 0;
 
       for (let x = marginX; x < W - marginX; x++) {
-        // Check a 3px vertical band to tolerate slight 0.5-deg scan skew
+        // 5px vertical tolerance band catches tiny residual page curvature
         const isDark =
           dark[rowOffset + x] ||
           (y > 0 && dark[rowOffset - W + x]) ||
-          (y + 1 < H && dark[rowOffset + W + x]);
+          (y + 1 < H && dark[rowOffset + W + x]) ||
+          (y > 1 && dark[rowOffset - 2 * W + x]) ||
+          (y + 2 < H && dark[rowOffset + 2 * W + x]);
 
         if (isDark) {
           if (runStart === -1) runStart = x;
           gap = 0;
         } else if (runStart !== -1) {
           gap++;
-          if (gap > 6) {
+          if (gap > 8) {
             const end = x - gap;
             if (end - runStart > bestEnd - bestStart) {
               bestStart = runStart;
@@ -321,7 +484,7 @@
     const hLines = [];
     for (const c of hCandidates) {
       const prev = hLines[hLines.length - 1];
-      if (prev && c.y - prev.yMax <= 8) {
+      if (prev && c.y - prev.yMax <= 10) {
         prev.yMax = c.y;
         prev.ySum += c.y;
         prev.count++;
@@ -343,13 +506,11 @@
 
     if (mergedHLines.length < 3) return null;
 
-    // Determine dominant table horizontal span using median x0 and x1
     const tableX0 = Math.round(median(mergedHLines.map((l) => l.x0)));
     const tableX1 = Math.round(median(mergedHLines.map((l) => l.x1)));
     const tableW = tableX1 - tableX0;
     if (tableW < W * 0.45) return null;
 
-    // Filter horizontal lines consistent with the table span
     const tableHLines = mergedHLines.filter(
       (l) => Math.abs(l.x0 - tableX0) < tableW * 0.12 && Math.abs(l.x1 - tableX1) < tableW * 0.12
     );
@@ -358,71 +519,83 @@
     const tableY0 = tableHLines[0].y;
     const tableY1 = tableHLines[tableHLines.length - 1].y;
     const tableH = tableY1 - tableY0;
-    if (tableH < H * 0.18) return null;
+    if (tableH < H * 0.16) return null;
 
-    // 2. Find vertical column lines spanning the table height
-    const minVRun = Math.floor(tableH * 0.65);
+    // 2. Find vertical column dividers using long-run vertical continuity
+    //    (Normal text characters have vertical runs < 30px, while real column borders have runs >= 50px..tableH)
+    const minSegmentLen = Math.max(48, Math.floor(tableH * 0.1));
     const vCandidates = [];
-    const searchX0 = Math.max(0, tableX0 - 12);
-    const searchX1 = Math.min(W - 1, tableX1 + 12);
+    const searchX0 = Math.max(2, tableX0 - 14);
+    const searchX1 = Math.min(W - 3, tableX1 + 14);
 
     for (let x = searchX0; x <= searchX1; x++) {
-      let darkCount = 0;
-      let longestRun = 0;
       let curRun = 0;
       let gap = 0;
+      let longestRun = 0;
+      let longRunSum = 0;
 
       for (let y = tableY0; y <= tableY1; y++) {
         const rowOffset = y * W;
+        // 7px horizontal tolerance band handles faint thin lines + slight remaining scan bow
         const isDark =
           dark[rowOffset + x] ||
-          (x > 0 && dark[rowOffset + x - 1]) ||
-          (x + 1 < W && dark[rowOffset + x + 1]);
+          dark[rowOffset + x - 1] ||
+          dark[rowOffset + x + 1] ||
+          dark[rowOffset + x - 2] ||
+          dark[rowOffset + x + 2] ||
+          (x >= 3 && dark[rowOffset + x - 3]) ||
+          (x + 3 < W && dark[rowOffset + x + 3]);
 
         if (isDark) {
-          darkCount++;
           curRun++;
           gap = 0;
-          if (curRun > longestRun) longestRun = curRun;
-        } else {
+        } else if (curRun > 0) {
           gap++;
           if (gap > 8) {
+            const actualLen = curRun;
+            if (actualLen > longestRun) longestRun = actualLen;
+            if (actualLen >= minSegmentLen) longRunSum += actualLen;
             curRun = 0;
             gap = 0;
           }
         }
       }
+      if (curRun > 0) {
+        if (curRun > longestRun) longestRun = curRun;
+        if (curRun >= minSegmentLen) longRunSum += curRun;
+      }
 
-      if (longestRun >= minVRun || darkCount >= tableH * 0.72) {
-        vCandidates.push(x);
+      if (longRunSum >= tableH * 0.5 || longestRun >= tableH * 0.42) {
+        vCandidates.push({ x, score: longRunSum + longestRun });
       }
     }
 
     if (vCandidates.length < 3) return null;
 
-    // Merge adjacent x positions into distinct vertical column dividers
+    // Merge adjacent x positions into distinct vertical column dividers (pick peak x in each cluster)
     const vGroups = [];
-    for (const x of vCandidates) {
+    for (const c of vCandidates) {
       const prev = vGroups[vGroups.length - 1];
-      if (prev && x - prev.xMax <= 10) {
-        prev.xMax = x;
-        prev.sum += x;
-        prev.count++;
+      if (prev && c.x - prev.xMax <= 14) {
+        prev.xMax = c.x;
+        if (c.score > prev.bestScore) {
+          prev.bestScore = c.score;
+          prev.bestX = c.x;
+        }
       } else {
-        vGroups.push({ xMin: x, xMax: x, sum: x, count: 1 });
+        vGroups.push({ xMin: c.x, xMax: c.x, bestX: c.x, bestScore: c.score });
       }
     }
 
-    let colXs = vGroups.map((g) => Math.round(g.sum / g.count));
+    let colXs = vGroups.map((g) => g.bestX);
 
-    // Ensure left & right table borders are present
     if (Math.abs(colXs[0] - tableX0) > 25) colXs.unshift(tableX0);
     if (Math.abs(colXs[colXs.length - 1] - tableX1) > 25) colXs.push(tableX1);
 
-    // Filter out tiny spurious columns (< 28px wide)
+    // Filter out tiny spurious columns (< 26px wide)
     const cleanCols = [colXs[0]];
     for (let i = 1; i < colXs.length; i++) {
-      if (colXs[i] - cleanCols[cleanCols.length - 1] >= 28) {
+      if (colXs[i] - cleanCols[cleanCols.length - 1] >= 26) {
         cleanCols.push(colXs[i]);
       }
     }
@@ -468,7 +641,7 @@
 
   /**
    * Detect whether extracted digital text is genuinely clean vs a broken/garbled
-   * embedded OCR layer (very common in Vietnamese PDFs scanned with English-only OCR!).
+   * embedded OCR layer (common in Vietnamese PDFs scanned with English-only OCR).
    */
   function assessDigitalTextQuality(fullText, selectedLanguages = []) {
     const nonSpace = (fullText || "").replace(/\s+/g, "");
@@ -476,7 +649,6 @@
       return { isClean: false, reason: "Trang không có văn bản gốc (PDF scan)" };
     }
 
-    // 1. Replacement characters (\uFFFD)
     const replacementCount = (nonSpace.match(/\uFFFD/g) || []).length;
     if (replacementCount / nonSpace.length >= 0.05) {
       return { isClean: false, reason: "Phát hiện lỗi mã hóa font chữ" };
@@ -493,8 +665,6 @@
       selectedLanguages.includes("fra") ||
       selectedLanguages.includes("spa");
 
-    // 2. Non-Vietnamese European diacritics (ü, ä, ö, ç, ñ, ï, ë) — classic signature
-    //    of English/Latin scanner OCR misreading Vietnamese marks (e.g. "chüng", "närn", "tçii", "duçc")
     if (expectsVietnamese && !expectsGermanOrFrench) {
       const foreignMarks = (fullText.match(/[üäöçñïëÿåøÜÄÖÇÑÏËß£¥§¦¬]/g) || []).length;
       if (foreignMarks >= 2 && foreignMarks / words.length >= 0.012) {
@@ -502,14 +672,11 @@
       }
     }
 
-    // 3. Corrupted words: mid-word digits/symbols or mid-word uppercase I/O/U (e.g. "th6ng", "1iu", "trInh", "cUa", "c%1", "k&")
     let suspiciousWords = 0;
     for (const rawWord of words) {
-      // Strip edge punctuation
       const w = rawWord.replace(/^[("'«„\-–—]+|[.,;:!?)}"'»]+$/g, "");
       if (w.length < 2) continue;
 
-      // Skip legitimate codes/URLs/dates/document numbers like "22-KH/TU", "02-CTr/BCĐTW", "theodoinq.dcs.vn", "100%"
       if (/[/\\@]|^[0-9]+[%.,:/-][0-9A-Za-zÀ-ỹ/-]*$|^[A-Z0-9-]+$/.test(w)) continue;
       if (/\.(vn|com|org|net|gov|edu)\b/i.test(w)) continue;
 
@@ -764,9 +931,6 @@
     }
   }
 
-  /**
-   * Clean OCR cell text: preserve intentional bullet/list line breaks while joining wrapped prose lines
-   */
   function cleanCellOcrText(raw) {
     if (!raw) return "";
     const lines = raw
@@ -826,7 +990,6 @@
 
           if (validLines.length === 0) continue;
 
-          // Split paragraph cleanly if a bullet/numbered item starts mid-block
           const groups = [];
           for (const vl of validLines) {
             if (groups.length === 0 || looksLikeListStart(vl.text)) {
@@ -904,7 +1067,7 @@
   /**
    * OCR a page containing a detected bordered table:
    * - Header region above table -> structured paragraphs
-   * - Each table cell (r, c) -> isolated crop + white padding + PSM 6 OCR -> real Word Table
+   * - Each table cell (r, c) -> isolated crop + rim border scrub + gentle upscale + white padding + PSM 6 OCR
    * - Footer region below table -> structured paragraphs
    */
   async function ocrPageWithTable(worker, ocrCanvas, grid, onCellProgress, checkCancelled) {
@@ -917,8 +1080,8 @@
 
     // 1. Header above table
     if (grid.tableY0 > 35) {
-      const headerCrop = cropCanvasWithPadding(ocrCanvas, 0, 0, W, Math.max(1, grid.tableY0 - 6), 16);
-      if (hasSignificantInk(headerCrop, 185, 30)) {
+      const headerCrop = cropCanvasWithPadding(ocrCanvas, 0, 0, W, Math.max(1, grid.tableY0 - 6), 18, 1.0, true);
+      if (hasSignificantInk(headerCrop, 190, 30)) {
         await worker.setParameters({ tessedit_pageseg_mode: "3" });
         const { data } = await worker.recognize(headerCrop, {}, { blocks: true });
         checkCancelled();
@@ -954,16 +1117,27 @@
         const x0 = grid.colXs[c];
         const x1 = grid.colXs[c + 1];
 
-        // Inset inside cell borders so black grid lines are never passed to Tesseract
-        const insetX = Math.min(6, Math.floor((x1 - x0) * 0.08));
-        const insetY = Math.min(6, Math.floor((y1 - y0) * 0.08));
+        const insetX = Math.min(8, Math.max(4, Math.floor((x1 - x0) * 0.05)));
+        const insetY = Math.min(8, Math.max(4, Math.floor((y1 - y0) * 0.05)));
         const cw = Math.max(1, x1 - x0 - insetX * 2);
         const ch = Math.max(1, y1 - y0 - insetY * 2);
 
-        const cellCanvas = cropCanvasWithPadding(ocrCanvas, x0 + insetX, y0 + insetY, cw, ch, 20);
+        // Gentle 1.25x upscale for dense table cells helps Tesseract distinguish Vietnamese diacritics
+        const cellUpscale = numCols >= 5 ? 1.25 : 1.0;
+        const cellCanvas = cropCanvasWithPadding(
+          ocrCanvas,
+          x0 + insetX,
+          y0 + insetY,
+          cw,
+          ch,
+          24,
+          cellUpscale,
+          true
+        );
+
         let cellText = "";
 
-        if (hasSignificantInk(cellCanvas, 185, 10)) {
+        if (hasSignificantInk(cellCanvas, 190, 10)) {
           const { data } = await worker.recognize(cellCanvas);
           checkCancelled();
           cellText = cleanCellOcrText(data.text);
@@ -982,7 +1156,6 @@
       rows.push(rowCells);
     }
 
-    // Reset worker back to automatic page segmentation
     await worker.setParameters({ tessedit_pageseg_mode: "3" });
 
     // 3. Footer below table
@@ -993,9 +1166,11 @@
         grid.tableY1 + 6,
         W,
         Math.max(1, H - grid.tableY1 - 6),
-        16
+        18,
+        1.0,
+        true
       );
-      if (hasSignificantInk(footerCrop, 185, 30)) {
+      if (hasSignificantInk(footerCrop, 190, 30)) {
         const { data } = await worker.recognize(footerCrop, {}, { blocks: true });
         checkCancelled();
         const parsed = parseOcrDataToParagraphs(data, footerCrop.width);
@@ -1008,7 +1183,6 @@
       ? Math.round(confidences.reduce((a, b) => a + b, 0) / confidences.length)
       : null;
 
-    // Build plain text representation for copy/word count
     const tablePlain = rows.map((r) => r.map((c) => c.replace(/\n/g, " ")).join(" | ")).join("\n");
     const rawTextParts = [];
     if (headerParagraphs.length) rawTextParts.push(headerParagraphs.map((p) => p.text).join("\n\n"));
@@ -1125,14 +1299,14 @@
       } else {
         notify(
           basePct + slicePct * 0.14,
-          `Trang ${pageNumber} (${idx + 1}/${total}): Đang render ảnh độ phân giải cao...`,
+          `Trang ${pageNumber} (${idx + 1}/${total}): Đang cân thẳng & xử lý ảnh scan...`,
           autoOcrReason ? `${autoOcrReason} → tự động chạy OCR (${langString})` : `Ngôn ngữ OCR: ${langString.replace(/\+/g, ", ")}`
         );
 
         const highResRender = await renderPageToCanvas(page, ocrScale);
         checkCancelled();
 
-        const ocrCanvas =
+        const preprocessed =
           preprocess || removeRedStamp
             ? preprocessCanvasForOCR(highResRender.canvas, {
                 removeRedStamp,
@@ -1140,7 +1314,10 @@
               })
             : highResRender.canvas;
 
-        // Detect bordered table grid if enabled
+        // Auto-deskew slightly tilted scanned pages before table detection & OCR
+        const { canvas: ocrCanvas, angleDeg } = deskewCanvas(preprocessed);
+        checkCancelled();
+
         const tableGrid = detectTables ? detectTableGrid(ocrCanvas) : null;
 
         currentOcrLogger = (m) => {
@@ -1162,7 +1339,7 @@
             notify(
               basePct + slicePct * (0.42 + p * 0.54),
               `Đang OCR trang ${pageNumber} (${idx + 1}/${total})... ${Math.round(p * 100)}%`,
-              `Đang nhận diện ký tự (${langString.replace(/\+/g, " + ")})`
+              angleDeg ? `Đã tự cân thẳng trang ${angleDeg > 0 ? "+" : ""}${angleDeg}°` : `Đang nhận diện ký tự (${langString.replace(/\+/g, " + ")})`
             );
           }
         };
@@ -1179,7 +1356,9 @@
           notify(
             basePct + slicePct * 0.35,
             `Trang ${pageNumber}: Phát hiện bảng ${numRows} hàng × ${numCols} cột`,
-            "Đang nhận diện OCR từng ô để giữ nguyên cấu trúc bảng Word..."
+            angleDeg
+              ? `Đã cân thẳng góc nghiêng ${angleDeg}° • Đang OCR từng ô...`
+              : "Đang nhận diện OCR từng ô để giữ nguyên cấu trúc bảng Word..."
           );
 
           const tableRes = await ocrPageWithTable(
