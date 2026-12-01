@@ -35,9 +35,13 @@
     fontSizeSelect: document.getElementById("fontSizeSelect"),
     detectTablesToggle: document.getElementById("detectTablesToggle"),
     removeRedStampToggle: document.getElementById("removeRedStampToggle"),
+    viSpellFixToggle: document.getElementById("viSpellFixToggle"),
     preprocessToggle: document.getElementById("preprocessToggle"),
     pageBreakToggle: document.getElementById("pageBreakToggle"),
     includeImageToggle: document.getElementById("includeImageToggle"),
+    useGeminiToggle: document.getElementById("useGeminiToggle"),
+    geminiKeyPanel: document.getElementById("geminiKeyPanel"),
+    geminiApiKeyInput: document.getElementById("geminiApiKeyInput"),
 
     convertBtn: document.getElementById("convertBtn"),
     cancelBtn: document.getElementById("cancelBtn"),
@@ -142,6 +146,13 @@
     el.preprocessToggle.disabled = isTextOnly;
     el.removeRedStampToggle.disabled = isTextOnly;
     el.detectTablesToggle.disabled = isTextOnly;
+    el.viSpellFixToggle.disabled = isTextOnly;
+    el.useGeminiToggle.disabled = isTextOnly;
+  }
+
+  function syncGeminiVisibility() {
+    const enabled = el.useGeminiToggle.checked;
+    el.geminiKeyPanel.classList.toggle("hidden", !enabled);
   }
 
   function showAlert(type, message) {
@@ -435,9 +446,17 @@
 
     const mode = getSelectedMode();
     const languages = getSelectedLanguages();
+    const useGemini = el.useGeminiToggle.checked;
+    const geminiApiKey = (el.geminiApiKeyInput.value || "").trim();
 
     if (mode !== "text" && languages.length === 0) {
       showAlert("error", "Vui lòng chọn ít nhất 1 ngôn ngữ OCR trước khi chuyển đổi.");
+      return;
+    }
+
+    if (mode !== "text" && useGemini && !geminiApiKey) {
+      showAlert("error", "Bạn đã bật AI OCR Gemini nhưng chưa dán API Key. Vui lòng dán API Key hoặc tắt tùy chọn AI OCR để dùng Tesseract miễn phí.");
+      el.geminiApiKeyInput.focus();
       return;
     }
 
@@ -471,6 +490,9 @@
           preprocess: el.preprocessToggle.checked,
           removeRedStamp: el.removeRedStampToggle.checked,
           detectTables: el.detectTablesToggle.checked,
+          viSpellFix: el.viSpellFixToggle.checked,
+          useGemini,
+          geminiApiKey,
           includeImage: el.includeImageToggle.checked,
           signal: state.abortController.signal,
         },
@@ -633,6 +655,15 @@
     el.modeRadios.forEach((r) => r.addEventListener("change", syncModeVisibility));
     el.langGrid.addEventListener("change", updateLanguageCounter);
 
+    el.useGeminiToggle.addEventListener("change", () => {
+      syncGeminiVisibility();
+      localStorage.setItem("pdf2word-use-gemini", el.useGeminiToggle.checked ? "1" : "0");
+    });
+
+    el.geminiApiKeyInput.addEventListener("input", () => {
+      localStorage.setItem("pdf2word-gemini-key", el.geminiApiKeyInput.value.trim());
+    });
+
     el.convertBtn.addEventListener("click", startConversion);
     el.cancelBtn.addEventListener("click", cancelConversion);
     el.downloadDocxBtn.addEventListener("click", downloadWordFile);
@@ -641,7 +672,13 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     initTheme();
+    const savedKey = localStorage.getItem("pdf2word-gemini-key");
+    if (savedKey) el.geminiApiKeyInput.value = savedKey;
+    if (localStorage.getItem("pdf2word-use-gemini") === "1" && savedKey) {
+      el.useGeminiToggle.checked = true;
+    }
     syncModeVisibility();
+    syncGeminiVisibility();
     updateLanguageCounter();
     bindEvents();
   });

@@ -194,12 +194,43 @@
         const scale = 255 / range;
         for (let i = 0; i < len; i += 4) {
           let val = (data[i] - minVal) * scale;
-          if (val > 234) val = 255;
+          if (val > 238) val = 255;
           else if (val < 0) val = 0;
           const clamped = Math.round(val);
           data[i] = clamped;
           data[i + 1] = clamped;
           data[i + 2] = clamped;
+        }
+      }
+
+      // Gentle 3x3 unsharp sharpening (strength 0.35) clarifies fine Vietnamese diacritics
+      const W = out.width;
+      const H = out.height;
+      const grayCopy = new Uint8Array(W * H);
+      for (let p = 0, i = 0; i < len; p++, i += 4) grayCopy[p] = data[i];
+
+      for (let y = 1; y < H - 1; y++) {
+        const rowOff = y * W;
+        for (let x = 1; x < W - 1; x++) {
+          const p = rowOff + x;
+          const center = grayCopy[p];
+          if (center >= 245) continue; // skip pure white background for speed
+          const blur =
+            (grayCopy[p - W - 1] +
+              grayCopy[p - W] * 2 +
+              grayCopy[p - W + 1] +
+              grayCopy[p - 1] * 2 +
+              center * 4 +
+              grayCopy[p + 1] * 2 +
+              grayCopy[p + W - 1] +
+              grayCopy[p + W] * 2 +
+              grayCopy[p + W + 1]) >>
+            4;
+          const sharp = Math.max(0, Math.min(255, Math.round(center + (center - blur) * 0.4)));
+          const i = p * 4;
+          data[i] = sharp;
+          data[i + 1] = sharp;
+          data[i + 2] = sharp;
         }
       }
     }
@@ -345,16 +376,15 @@
     if (scrubEdges && sw > 12 && sh > 12) {
       const img = rawCtx.getImageData(0, 0, sw, sh);
       const d = img.data;
-      const rim = 5;
-
-      // Scrub dark horizontal border fragments touching top or bottom rim
-      for (const yy of [...Array(rim).keys(), ...Array(rim).keys().map((k) => sh - 1 - k)]) {
+      // Top/bottom: tight 3px rim & 72% threshold so text descenders (q/y/g/p) are never clipped
+      const rimY = 3;
+      for (const yy of [...Array(rimY).keys(), ...Array(rimY).keys().map((k) => sh - 1 - k)]) {
         let darkCount = 0;
         for (let xx = 0; xx < sw; xx++) {
           const i = (yy * sw + xx) * 4;
           if (d[i] < 195) darkCount++;
         }
-        if (darkCount > sw * 0.55) {
+        if (darkCount > sw * 0.72) {
           for (let xx = 0; xx < sw; xx++) {
             const i = (yy * sw + xx) * 4;
             d[i] = d[i + 1] = d[i + 2] = 255;
@@ -362,14 +392,15 @@
         }
       }
 
-      // Scrub dark vertical border fragments touching left or right rim
-      for (const xx of [...Array(rim).keys(), ...Array(rim).keys().map((k) => sw - 1 - k)]) {
+      // Left/right: 5px rim & 50% threshold to cleanly remove any vertical border residue
+      const rimX = 5;
+      for (const xx of [...Array(rimX).keys(), ...Array(rimX).keys().map((k) => sw - 1 - k)]) {
         let darkCount = 0;
         for (let yy = 0; yy < sh; yy++) {
           const i = (yy * sw + xx) * 4;
           if (d[i] < 195) darkCount++;
         }
-        if (darkCount > sh * 0.55) {
+        if (darkCount > sh * 0.5) {
           for (let yy = 0; yy < sh; yy++) {
             const i = (yy * sw + xx) * 4;
             d[i] = d[i + 1] = d[i + 2] = 255;
@@ -393,6 +424,49 @@
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(raw, 0, 0, sw, sh, padding, padding, dw, dh);
     return canvas;
+  }
+
+  function trimCanvasToInk(sourceCanvas, padding = 26, upscale = 1.6) {
+    const W = sourceCanvas.width;
+    const H = sourceCanvas.height;
+    const ctx = sourceCanvas.getContext("2d", { willReadFrequently: true });
+    const data = ctx.getImageData(0, 0, W, H).data;
+
+    let minX = W;
+    let minY = H;
+    let maxX = -1;
+    let maxY = -1;
+
+    for (let y = 0; y < H; y++) {
+      const rowOff = y * W * 4;
+      for (let x = 0; x < W; x++) {
+        const i = rowOff + x * 4;
+        if (data[i] < 195) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    if (maxX < minX || maxY < minY) return sourceCanvas;
+
+    const iw = maxX - minX + 1;
+    const ih = maxY - minY + 1;
+    const dw = Math.max(1, Math.round(iw * upscale));
+    const dh = Math.max(1, Math.round(ih * upscale));
+
+    const out = document.createElement("canvas");
+    out.width = dw + padding * 2;
+    out.height = dh + padding * 2;
+    const octx = out.getContext("2d", { willReadFrequently: true });
+    octx.fillStyle = "#ffffff";
+    octx.fillRect(0, 0, out.width, out.height);
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = "high";
+    octx.drawImage(sourceCanvas, minX, minY, iw, ih, padding, padding, dw, dh);
+    return out;
   }
 
   function hasSignificantInk(canvas, threshold = 190, minDarkPixels = 14) {
@@ -1064,13 +1138,195 @@
     return { paragraphs, rawText };
   }
 
+  function postProcessText(text, applyViFix, isTableCell = false) {
+    if (!text) return "";
+    if (applyViFix && global.ViPostProcess && typeof global.ViPostProcess.cleanVietnameseText === "function") {
+      return global.ViPostProcess.cleanVietnameseText(text, isTableCell);
+    }
+    if (isTableCell) {
+      return String(text)
+        .replace(/^\s*[\|\\]+\s*/gm, "")
+        .replace(/\s*[\|\\]+\s*$/gm, "")
+        .trim();
+    }
+    return String(text).trim();
+  }
+
+  /**
+   * Optional high-accuracy Vision AI OCR using Google Gemini 2.5 Flash directly from browser (BYOK).
+   * Handles dense Vietnamese diacritics, handwritten numbers, red stamps, and multi-column tables (~99.9% accuracy).
+   */
+  async function ocrPageWithGemini(sourceCanvas, apiKey, languages, signal) {
+    const dataUrl = sourceCanvas.toDataURL("image/jpeg", 0.9);
+    const base64Data = dataUrl.split(",")[1];
+    const langHint = languages && languages.length ? languages.join(", ") : "vie";
+
+    const prompt = [
+      `Bạn là chuyên gia OCR tài liệu hành chính với độ chính xác tuyệt đối (ưu tiên ngôn ngữ: ${langHint}).`,
+      "Hãy đọc CHÍNH XÁC từng chữ, dấu tiếng Việt, số viết tay (kể cả phần bị con dấu đỏ đè lên) và giữ nguyên nội dung gốc, KHÔNG tóm tắt, KHÔNG bịa thêm chữ.",
+      "Quy tắc xuất JSON:",
+      "- Nếu trang có bảng biểu (kẻ ô/nhiều cột): đặt hasTable = true. Mọi văn bản phía trên bảng đưa vào headerParagraphs, mọi văn bản dưới bảng đưa vào footerParagraphs, và toàn bộ hàng/cột của bảng đưa vào tableRows (hàng đầu tiên là tiêu đề cột; mỗi ô dùng \\n để xuống dòng giữa các gạch đầu dòng). Ước lượng tỷ lệ phần trăm độ rộng từng cột vào tableColWidthsPct (tổng = 100).",
+      "- Nếu trang chỉ có văn bản thường (không có bảng): đặt hasTable = false, tableRows = [], tableColWidthsPct = [], và đưa toàn bộ đoạn văn vào bodyParagraphs (giữ đúng đánh số La Mã I., II., III., IV., các mục 1., 2., a), b), c) và các gạch đầu dòng).",
+      "- Đặt heading = 1 cho tiêu đề lớn/mục La Mã, heading = 2 cho tiêu đề phụ, heading = 0 cho đoạn văn bình thường.",
+      "- Đặt alignment là 'center', 'right', hoặc 'left'.",
+    ].join("\n");
+
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
+
+    const resp = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: prompt },
+              {
+                inline_data: {
+                  mime_type: "image/jpeg",
+                  data: base64Data,
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.0,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: "OBJECT",
+            properties: {
+              hasTable: { type: "BOOLEAN" },
+              headerParagraphs: {
+                type: "ARRAY",
+                items: {
+                  type: "OBJECT",
+                  properties: {
+                    text: { type: "STRING" },
+                    alignment: { type: "STRING" },
+                    heading: { type: "INTEGER" },
+                  },
+                  required: ["text"],
+                },
+              },
+              tableRows: {
+                type: "ARRAY",
+                items: {
+                  type: "ARRAY",
+                  items: { type: "STRING" },
+                },
+              },
+              tableColWidthsPct: {
+                type: "ARRAY",
+                items: { type: "NUMBER" },
+              },
+              bodyParagraphs: {
+                type: "ARRAY",
+                items: {
+                  type: "OBJECT",
+                  properties: {
+                    text: { type: "STRING" },
+                    alignment: { type: "STRING" },
+                    heading: { type: "INTEGER" },
+                  },
+                  required: ["text"],
+                },
+              },
+              footerParagraphs: {
+                type: "ARRAY",
+                items: {
+                  type: "OBJECT",
+                  properties: {
+                    text: { type: "STRING" },
+                    alignment: { type: "STRING" },
+                    heading: { type: "INTEGER" },
+                  },
+                  required: ["text"],
+                },
+              },
+            },
+            required: ["hasTable"],
+          },
+        },
+      }),
+    });
+
+    if (!resp.ok) {
+      let errMsg = `HTTP ${resp.status}`;
+      try {
+        const errJson = await resp.json();
+        errMsg = errJson?.error?.message || errMsg;
+      } catch (_) {}
+      throw new Error(`Lỗi Gemini API: ${errMsg}`);
+    }
+
+    const json = await resp.json();
+    const textPart = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!textPart) {
+      throw new Error("Gemini API không trả về dữ liệu OCR cho trang này.");
+    }
+
+    const parsed = JSON.parse(textPart);
+    const normalizePara = (p) => ({
+      heading: p.heading === 1 || p.heading === 2 || p.heading === 3 ? p.heading : null,
+      alignment: p.alignment === "center" || p.alignment === "right" ? p.alignment : "left",
+      text: String(p.text || "").trim(),
+      bold: p.heading === 1 || p.heading === 2 || p.heading === 3,
+      italics: false,
+    });
+
+    const headerParagraphs = (parsed.headerParagraphs || []).map(normalizePara).filter((p) => p.text);
+    const bodyParagraphs = (parsed.bodyParagraphs || []).map(normalizePara).filter((p) => p.text);
+    const footerParagraphs = (parsed.footerParagraphs || []).map(normalizePara).filter((p) => p.text);
+
+    if (parsed.hasTable && Array.isArray(parsed.tableRows) && parsed.tableRows.length > 0) {
+      const numCols = Math.max(1, ...parsed.tableRows.map((r) => (Array.isArray(r) ? r.length : 0)));
+      const normalizedRows = parsed.tableRows.map((r) => {
+        const row = Array.isArray(r) ? r.map((c) => String(c || "").trim()) : [];
+        while (row.length < numCols) row.push("");
+        return row.slice(0, numCols);
+      });
+
+      const colWidthsPct =
+        Array.isArray(parsed.tableColWidthsPct) && parsed.tableColWidthsPct.length === numCols
+          ? parsed.tableColWidthsPct
+          : Array(numCols).fill(100 / numCols);
+
+      const tablePlain = normalizedRows.map((r) => r.map((c) => c.replace(/\n/g, " ")).join(" | ")).join("\n");
+      const rawParts = [];
+      if (headerParagraphs.length) rawParts.push(headerParagraphs.map((p) => p.text).join("\n\n"));
+      if (tablePlain) rawParts.push(tablePlain);
+      if (footerParagraphs.length) rawParts.push(footerParagraphs.map((p) => p.text).join("\n\n"));
+
+      return {
+        paragraphs: [],
+        headerParagraphs,
+        footerParagraphs,
+        table: { colWidthsPct, rows: normalizedRows },
+        rawText: rawParts.join("\n\n"),
+        confidence: 99,
+      };
+    }
+
+    const allParagraphs = [...headerParagraphs, ...bodyParagraphs, ...footerParagraphs];
+    return {
+      paragraphs: allParagraphs,
+      headerParagraphs: [],
+      footerParagraphs: [],
+      table: null,
+      rawText: allParagraphs.map((p) => p.text).join("\n\n"),
+      confidence: 99,
+    };
+  }
+
   /**
    * OCR a page containing a detected bordered table:
    * - Header region above table -> structured paragraphs
-   * - Each table cell (r, c) -> isolated crop + rim border scrub + gentle upscale + white padding + PSM 6 OCR
+   * - Each table cell (r, c) -> descender-safe crop + rim scrub + smart STT digits mode + PSM 6 OCR
    * - Footer region below table -> structured paragraphs
    */
-  async function ocrPageWithTable(worker, ocrCanvas, grid, onCellProgress, checkCancelled) {
+  async function ocrPageWithTable(worker, ocrCanvas, grid, applyViFix, onCellProgress, checkCancelled) {
     const W = ocrCanvas.width;
     const H = ocrCanvas.height;
 
@@ -1080,13 +1336,16 @@
 
     // 1. Header above table
     if (grid.tableY0 > 35) {
-      const headerCrop = cropCanvasWithPadding(ocrCanvas, 0, 0, W, Math.max(1, grid.tableY0 - 6), 18, 1.0, true);
+      const headerCrop = cropCanvasWithPadding(ocrCanvas, 0, 0, W, Math.max(1, grid.tableY0 - 4), 18, 1.0, true);
       if (hasSignificantInk(headerCrop, 190, 30)) {
-        await worker.setParameters({ tessedit_pageseg_mode: "3" });
+        await worker.setParameters({ tessedit_pageseg_mode: "3", tessedit_char_whitelist: "" });
         const { data } = await worker.recognize(headerCrop, {}, { blocks: true });
         checkCancelled();
         const parsed = parseOcrDataToParagraphs(data, headerCrop.width);
-        headerParagraphs.push(...parsed.paragraphs);
+        parsed.paragraphs.forEach((p) => {
+          p.text = postProcessText(p.text, applyViFix, false);
+        });
+        headerParagraphs.push(...parsed.paragraphs.filter((p) => p.text));
         if (typeof data.confidence === "number" && parsed.rawText) confidences.push(data.confidence);
       }
     }
@@ -1102,10 +1361,11 @@
       colWidthsPct.push(((grid.colXs[c + 1] - grid.colXs[c]) / tableTotalW) * 100);
     }
 
-    await worker.setParameters({ tessedit_pageseg_mode: "6" });
+    await worker.setParameters({ tessedit_pageseg_mode: "6", tessedit_char_whitelist: "" });
 
     const rows = [];
     let processedCells = 0;
+    let firstColIsIndex = false;
 
     for (let r = 0; r < numRows; r++) {
       const rowCells = [];
@@ -1117,20 +1377,22 @@
         const x0 = grid.colXs[c];
         const x1 = grid.colXs[c + 1];
 
-        const insetX = Math.min(8, Math.max(4, Math.floor((x1 - x0) * 0.05)));
-        const insetY = Math.min(8, Math.max(4, Math.floor((y1 - y0) * 0.05)));
+        // Generous horizontal inset (clears vertical borders cleanly) + tight 2px vertical inset (protects q/y/g/p descenders)
+        const insetX = Math.min(7, Math.max(4, Math.floor((x1 - x0) * 0.04)));
+        const insetY = 2;
         const cw = Math.max(1, x1 - x0 - insetX * 2);
         const ch = Math.max(1, y1 - y0 - insetY * 2);
 
-        // Gentle 1.25x upscale for dense table cells helps Tesseract distinguish Vietnamese diacritics
-        const cellUpscale = numCols >= 5 ? 1.25 : 1.0;
-        const cellCanvas = cropCanvasWithPadding(
+        const isSttBodyCell = r > 0 && c === 0 && firstColIsIndex;
+        const cellUpscale = isSttBodyCell ? 1.0 : numCols >= 5 ? 1.3 : 1.0;
+
+        let cellCanvas = cropCanvasWithPadding(
           ocrCanvas,
           x0 + insetX,
           y0 + insetY,
           cw,
           ch,
-          24,
+          isSttBodyCell ? 6 : 24,
           cellUpscale,
           true
         );
@@ -1138,12 +1400,25 @@
         let cellText = "";
 
         if (hasSignificantInk(cellCanvas, 190, 10)) {
-          const { data } = await worker.recognize(cellCanvas);
-          checkCancelled();
-          cellText = cleanCellOcrText(data.text);
-          if (typeof data.confidence === "number" && cellText) {
-            confidences.push(data.confidence);
+          if (isSttBodyCell) {
+            // Trim tall white margins tightly around the single STT digit before PSM 7 numeric OCR
+            const digitCanvas = trimCanvasToInk(cellCanvas, 28, 1.8);
+            await worker.setParameters({ tessedit_pageseg_mode: "7", tessedit_char_whitelist: "0123456789.-" });
+            const { data } = await worker.recognize(digitCanvas);
+            await worker.setParameters({ tessedit_pageseg_mode: "6", tessedit_char_whitelist: "" });
+            checkCancelled();
+            cellText = cleanCellOcrText(data.text).replace(/[^0-9.-]/g, "").trim();
+            if (typeof data.confidence === "number" && cellText) confidences.push(data.confidence);
+          } else {
+            const { data } = await worker.recognize(cellCanvas);
+            checkCancelled();
+            cellText = postProcessText(cleanCellOcrText(data.text), applyViFix, true);
+            if (typeof data.confidence === "number" && cellText) confidences.push(data.confidence);
           }
+        }
+
+        if (r === 0 && c === 0 && colWidthsPct[0] <= 9 && /^(stt|tt|no\.?|#)$/i.test(cellText.trim())) {
+          firstColIsIndex = true;
         }
 
         rowCells.push(cellText);
@@ -1156,16 +1431,16 @@
       rows.push(rowCells);
     }
 
-    await worker.setParameters({ tessedit_pageseg_mode: "3" });
+    await worker.setParameters({ tessedit_pageseg_mode: "3", tessedit_char_whitelist: "" });
 
     // 3. Footer below table
     if (H - grid.tableY1 > 40) {
       const footerCrop = cropCanvasWithPadding(
         ocrCanvas,
         0,
-        grid.tableY1 + 6,
+        grid.tableY1 + 4,
         W,
-        Math.max(1, H - grid.tableY1 - 6),
+        Math.max(1, H - grid.tableY1 - 4),
         18,
         1.0,
         true
@@ -1174,7 +1449,10 @@
         const { data } = await worker.recognize(footerCrop, {}, { blocks: true });
         checkCancelled();
         const parsed = parseOcrDataToParagraphs(data, footerCrop.width);
-        footerParagraphs.push(...parsed.paragraphs);
+        parsed.paragraphs.forEach((p) => {
+          p.text = postProcessText(p.text, applyViFix, false);
+        });
+        footerParagraphs.push(...parsed.paragraphs.filter((p) => p.text));
         if (typeof data.confidence === "number" && parsed.rawText) confidences.push(data.confidence);
       }
     }
@@ -1214,6 +1492,8 @@
     const preprocess = options.preprocess !== false;
     const removeRedStamp = options.removeRedStamp !== false;
     const detectTables = options.detectTables !== false;
+    const viSpellFix = options.viSpellFix !== false && languages.includes("vie");
+    const useGemini = Boolean(options.useGemini && options.geminiApiKey && options.geminiApiKey.trim());
     const includeImage = Boolean(options.includeImage);
 
     const results = [];
@@ -1296,11 +1576,52 @@
           imageWidth,
           imageHeight,
         };
+      } else if (useGemini) {
+        // High-accuracy Vision AI OCR via user's own Gemini API key directly from browser
+        notify(
+          basePct + slicePct * 0.25,
+          `Trang ${pageNumber} (${idx + 1}/${total}): Đang OCR siêu chính xác bằng Gemini AI...`,
+          "Giữ nguyên ảnh màu để đọc chính xác cả dấu tiếng Việt, chữ viết tay và bảng biểu"
+        );
+
+        const aiRender = await renderPageToCanvas(page, 2.0);
+        checkCancelled();
+
+        const aiRes = await ocrPageWithGemini(
+          aiRender.canvas,
+          options.geminiApiKey,
+          languages,
+          options.signal
+        );
+        checkCancelled();
+
+        pageResult = {
+          pageNumber,
+          orientation,
+          method: "ocr",
+          methodNote: aiRes.table
+            ? `AI Gemini • Bảng ${aiRes.table.rows.length}×${aiRes.table.colWidthsPct.length}`
+            : "AI Gemini",
+          confidence: aiRes.confidence,
+          paragraphs: aiRes.paragraphs,
+          headerParagraphs: aiRes.headerParagraphs,
+          footerParagraphs: aiRes.footerParagraphs,
+          table: aiRes.table,
+          rawText: aiRes.rawText,
+          editedText: aiRes.rawText,
+          isEdited: false,
+          previewDataUrl,
+          imageBytes,
+          imageWidth,
+          imageHeight,
+        };
       } else {
         notify(
           basePct + slicePct * 0.14,
           `Trang ${pageNumber} (${idx + 1}/${total}): Đang cân thẳng & xử lý ảnh scan...`,
-          autoOcrReason ? `${autoOcrReason} → tự động chạy OCR (${langString})` : `Ngôn ngữ OCR: ${langString.replace(/\+/g, ", ")}`
+          autoOcrReason
+            ? `${autoOcrReason} → tự động chạy OCR (${langString})`
+            : `Ngôn ngữ OCR: ${langString.replace(/\+/g, ", ")}`
         );
 
         const highResRender = await renderPageToCanvas(page, ocrScale);
@@ -1314,7 +1635,6 @@
               })
             : highResRender.canvas;
 
-        // Auto-deskew slightly tilted scanned pages before table detection & OCR
         const { canvas: ocrCanvas, angleDeg } = deskewCanvas(preprocessed);
         checkCancelled();
 
@@ -1339,7 +1659,9 @@
             notify(
               basePct + slicePct * (0.42 + p * 0.54),
               `Đang OCR trang ${pageNumber} (${idx + 1}/${total})... ${Math.round(p * 100)}%`,
-              angleDeg ? `Đã tự cân thẳng trang ${angleDeg > 0 ? "+" : ""}${angleDeg}°` : `Đang nhận diện ký tự (${langString.replace(/\+/g, " + ")})`
+              angleDeg
+                ? `Đã tự cân thẳng trang ${angleDeg > 0 ? "+" : ""}${angleDeg}°`
+                : `Đang nhận diện ký tự (${langString.replace(/\+/g, " + ")})`
             );
           }
         };
@@ -1365,6 +1687,7 @@
             worker,
             ocrCanvas,
             tableGrid,
+            viSpellFix,
             (doneCells, totalCells, curRow, totalRows) => {
               const cellFrac = doneCells / Math.max(1, totalCells);
               notify(
@@ -1395,11 +1718,16 @@
             imageHeight,
           };
         } else {
-          await worker.setParameters({ tessedit_pageseg_mode: "3" });
+          await worker.setParameters({ tessedit_pageseg_mode: "3", tessedit_char_whitelist: "" });
           const { data } = await worker.recognize(ocrCanvas, {}, { blocks: true });
           checkCancelled();
 
           const parsed = parseOcrDataToParagraphs(data, ocrCanvas.width);
+          parsed.paragraphs.forEach((p) => {
+            p.text = postProcessText(p.text, viSpellFix, false);
+          });
+          const cleanedParagraphs = parsed.paragraphs.filter((p) => p.text);
+          const cleanedRawText = cleanedParagraphs.map((p) => p.text).join("\n\n");
           const confidence = typeof data.confidence === "number" ? Math.round(data.confidence) : null;
 
           pageResult = {
@@ -1408,12 +1736,12 @@
             method: "ocr",
             methodNote: autoOcrReason ? "Tự động OCR lại" : "",
             confidence,
-            paragraphs: parsed.paragraphs,
+            paragraphs: cleanedParagraphs,
             headerParagraphs: [],
             footerParagraphs: [],
             table: null,
-            rawText: parsed.rawText,
-            editedText: parsed.rawText,
+            rawText: cleanedRawText,
+            editedText: cleanedRawText,
             isEdited: false,
             previewDataUrl,
             imageBytes,

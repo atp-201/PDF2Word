@@ -584,6 +584,26 @@ html, body {
   color: var(--text-muted);
 }
 
+/* Optional AI OCR Box */
+.ai-ocr-box {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.ai-key-panel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--accent-border);
+}
+
+.ai-key-panel a {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 /* Action Buttons */
 .action-bar {
   display: flex;

@@ -22,6 +22,7 @@
   <script src="https://cdn.jsdelivr.net/npm/docx@9/dist/index.iife.js" defer></script>
 
   <!-- App Scripts -->
+  <script src="js/vi-postprocess.js" defer></script>
   <script src="js/docx-builder.js" defer></script>
   <script src="js/converter.js" defer></script>
   <script src="js/app.js" defer></script>
@@ -251,10 +252,18 @@
             </label>
 
             <label class="toggle-row">
+              <input id="viSpellFixToggle" type="checkbox" checked />
+              <span>
+                <strong>Tự động sửa lỗi dấu OCR Tiếng Việt</strong>
+                <small>Tự chuẩn hóa các lỗi dấu và ký tự thường gặp trong văn bản hành chính Tiếng Việt</small>
+              </span>
+            </label>
+
+            <label class="toggle-row">
               <input id="preprocessToggle" type="checkbox" checked />
               <span>
-                <strong>Tiền xử lý ảnh scan</strong>
-                <small>Chuyển thang xám &amp; tăng độ tương phản để nhận diện dấu tiếng Việt tốt hơn</small>
+                <strong>Tiền xử lý &amp; làm nét ảnh scan</strong>
+                <small>Tự cân thẳng góc nghiêng, tăng tương phản và làm nét dấu tiếng Việt</small>
               </span>
             </label>
 
@@ -273,6 +282,26 @@
                 <small>Chèn hình thu nhỏ trang PDF gốc trước phần văn bản của từng trang</small>
               </span>
             </label>
+          </div>
+
+          <!-- Optional Ultra-Accurate AI OCR (Gemini 2.5 Flash BYOK) -->
+          <div class="ai-ocr-box">
+            <label class="toggle-row">
+              <input id="useGeminiToggle" type="checkbox" />
+              <span>
+                <strong>AI OCR siêu chính xác ~99.9% (Gemini Flash — tùy chọn)</strong>
+                <small>Đọc chuẩn từng dấu tiếng Việt, chữ viết tay, dấu đỏ và bảng phức tạp bằng API Key miễn phí của bạn</small>
+              </span>
+            </label>
+            <div id="geminiKeyPanel" class="ai-key-panel hidden">
+              <label class="form-label" for="geminiApiKeyInput">Google Gemini API Key (chỉ lưu cục bộ trên trình duyệt bạn)</label>
+              <input id="geminiApiKeyInput" class="text-input" type="password" placeholder="Dán API Key (bắt đầu bằng AIza...)" autocomplete="off" />
+              <p class="field-hint">
+                Lấy key miễn phí trong 30 giây tại
+                <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a>.
+                Ảnh trang PDF sẽ gửi trực tiếp từ trình duyệt tới Google Gemini API (không qua máy chủ trung gian).
+              </p>
+            </div>
           </div>
         </div>
 

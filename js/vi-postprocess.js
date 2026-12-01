@@ -1,0 +1,141 @@
+/**
+ * vi-postprocess.js
+ * Lightweight, high-precision Vietnamese OCR post-processor.
+ * Fixes common Tesseract diacritic, descender-clipping, and border-artifact errors
+ * without corrupting valid Vietnamese words.
+ */
+
+(function (global) {
+  "use strict";
+
+  function preserveCase(match, replacement) {
+    if (!match) return replacement;
+    if (match === match.toUpperCase() && match !== match.toLowerCase()) {
+      return replacement.toUpperCase();
+    }
+    if (match[0] === match[0].toUpperCase() && match[0] !== match[0].toLowerCase()) {
+      return replacement[0].toUpperCase() + replacement.slice(1);
+    }
+    return replacement;
+  }
+
+  // Contextual phrase-level Vietnamese OCR diacritic & typo fixes
+  const PHRASE_RULES = [
+    // Common descender-clipped endings (q->a, y->v)
+    [/\bngàv\b/gi, "ngày"],
+    [/\bđâv\b/gi, "đây"],
+    [/\bnàv\b/gi, "này"],
+    [/\bvậv\b/gi, "vậy"],
+    [/\bhãv\b/gi, "hãy"],
+    [/\bthấv\b/gi, "thấy"],
+    [/\b(auv|quv)\s+trình\b/gi, "quy trình"],
+    [/\b(auv|quv)\s+định\b/gi, "quy định"],
+    [/\b(auv|quv)\s+chuẩn\b/gi, "quy chuẩn"],
+    [/\b(auv|quv)\s+hoạch\b/gi, "quy hoạch"],
+
+    // High-confidence administrative & general Vietnamese OCR confusions
+    [/\bbồ sung\b/gi, "bổ sung"],
+    [/\bđối chiều\b/gi, "đối chiếu"],
+    [/\bTÓ CHỨC\b/g, "TỔ CHỨC"],
+    [/\btó chức\b/gi, "tổ chức"],
+    [/\bảnh hướng\b/gi, "ảnh hưởng"],
+    [/\b(thẳm|thâm)\s+quy[ềê]n\b/gi, "thẩm quyền"],
+    [/\bthẩm\s+quyên\b/gi, "thẩm quyền"],
+    [/\btiền độ\b/gi, "tiến độ"],
+    [/\bTĩnh ủy\b/g, "Tỉnh ủy"],
+    [/\btĩnh ủy\b/gi, "tỉnh ủy"],
+    [/\bđứng đâu\b/gi, "đứng đầu"],
+    [/\bngười đứng đâu\b/gi, "người đứng đầu"],
+    [/\bthực tiên\b/gi, "thực tiễn"],
+    [/\bChỉ đao\b/g, "Chỉ đạo"],
+    [/\bchỉ đao\b/gi, "chỉ đạo"],
+    [/\blãnh đao\b/gi, "lãnh đạo"],
+    [/\bcâp có\b/gi, "cấp có"],
+    [/\bcâp xã\b/gi, "cấp xã"],
+    [/\bcâp tỉnh\b/gi, "cấp tỉnh"],
+    [/\bcâp huyện\b/gi, "cấp huyện"],
+    [/\bnâng câp\b/gi, "nâng cấp"],
+    [/\bphân câp\b/gi, "phân cấp"],
+    [/\bChương trình sô\b/gi, "Chương trình số"],
+    [/\bKế hoạch sô\b/gi, "Kế hoạch số"],
+    [/\bThông báo sô\b/gi, "Thông báo số"],
+    [/\bNghị quyết sô\b/gi, "Nghị quyết số"],
+    [/\bsô hóa\b/gi, "số hóa"],
+    [/\bhướng dân\b/gi, "hướng dẫn"],
+    [/\bphát triên\b/gi, "phát triển"],
+    [/\bkinh tê\b/gi, "kinh tế"],
+    [/\bdữ liêu\b/gi, "dữ liệu"],
+    [/\btài liêu\b/gi, "tài liệu"],
+    [/\bsử dun[gø]\b/gi, "sử dụng"],
+    [/\b(kết|kêt)\s+(nôi|nồi)\b/gi, "kết nối"],
+    [/\bkêt nối\b/gi, "kết nối"],
+    [/\bchuyền đổi\b/gi, "chuyển đổi"],
+    [/\bchuyên đổi\b/gi, "chuyển đổi"],
+    [/\bĐường truyên\b/g, "Đường truyền"],
+    [/\bđường truyên\b/gi, "đường truyền"],
+    [/\btuyên truyên\b/gi, "tuyên truyền"],
+    [/\bhô sơ\b/gi, "hồ sơ"],
+    [/\bôn định\b/gi, "ổn định"],
+    [/\btôi thiểu\b/gi, "tối thiểu"],
+    [/\bthông nhât\b/gi, "thông nhất"],
+    [/\bđông bộ\b/gi, "đồng bộ"],
+    [/\bcông nghê\b/gi, "công nghệ"],
+    [/\bnhiệm vu\b/gi, "nhiệm vụ"],
+    [/\bphục vu\b/gi, "phục vụ"],
+    [/\bđơn vi\b/gi, "đơn vị"],
+    [/\bcơ sờ\b/gi, "cơ sở"],
+    [/\bphương tiện\b/gi, "phương tiện"],
+    [/\btiêu chuân\b/gi, "tiêu chuẩn"],
+    [/\bquy chuân\b/gi, "quy chuẩn"],
+    [/\bchính s[áa]ch\b/g, "chính sách"],
+    [/\bmôi trưòng\b/gi, "môi trường"],
+    [/\bđiện từ\b/gi, "điện tử"],
+    [/\bchữ k[ýy]\s+sô\b/gi, "chữ ký số"],
+    [/\bký sô\b/gi, "ký số"],
+    [/\bBCĐTVW\b/g, "BCĐTW"],
+    [/\bBCĐTV\b/g, "BCĐTW"],
+  ];
+
+  // Contextual "đề" -> "để" when clearly functioning as Vietnamese purpose conjunction
+  const DE_VERB_REGEX =
+    /\b(đề)(\s+(?:phù hợp|thống nhất|xác định|bảo đảm|đảm bảo|tiếp tục|hoàn thiện|tạo|nâng cao|thực hiện|làm|phục vụ|đáp ứng|tăng cường|kiểm tra|theo dõi|đánh giá|triển khai|thúc đẩy|góp phần|hỗ trợ|phát triển|xây dựng|giải quyết|sử dụng|kết nối))\b/gi;
+
+  function cleanVietnameseText(text, isTableCell = false) {
+    if (!text) return "";
+    let out = String(text);
+
+    // 1. Remove stray border pipe characters at edges or isolated inside table cells
+    if (isTableCell) {
+      out = out
+        .replace(/^\s*[\|\\\/]+\s*/gm, "")
+        .replace(/\s*[\|\\]+\s*$/gm, "")
+        .replace(/\s+\|\s+/g, " ");
+    }
+
+    // 2. Replace non-Vietnamese symbol noise that Tesseract sometimes emits in `vie`
+    out = out.replace(/ø/g, "g").replace(/Ø/g, "G");
+
+    // 3. Fix missing hyphens in Vietnamese administrative document codes (e.g. 22KH/TU -> 22-KH/TU, 17TB/ -> 17-TB/)
+    out = out.replace(/\b(\d{1,4})(KH\/TU|NQ\/TW|TB\/[A-ZĐ]+|CTr\/[A-ZĐ]+|QĐ\/[A-ZĐ]+|CV\/[A-ZĐ]+)\b/g, "$1-$2");
+
+    // 4. Contextual "đề <verb>" -> "để <verb>"
+    out = out.replace(DE_VERB_REGEX, (_, w, rest) => preserveCase(w, "để") + rest);
+
+    // 5. Apply curated phrase rules with case preservation
+    for (const [pattern, replacement] of PHRASE_RULES) {
+      out = out.replace(pattern, (match) => preserveCase(match, replacement));
+    }
+
+    // 6. Clean minor punctuation spacing artifacts without breaking line breaks
+    out = out
+      .replace(/[ \t]+([,.;:!?])/g, "$1")
+      .replace(/[ \t]{2,}/g, " ")
+      .trim();
+
+    return out;
+  }
+
+  global.ViPostProcess = {
+    cleanVietnameseText,
+  };
+})(window);
