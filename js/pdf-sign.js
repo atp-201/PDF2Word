@@ -551,8 +551,12 @@
 
         const outBytes = await pdfDoc.save();
         const baseName = state.name.replace(/\.pdf$/i, "");
-        downloadPdfBytes(outBytes, `${baseName}_da-ky.pdf`);
-        showAlert(alertEl, "success", `Đã chèn ${state.placements.length} chữ ký và tải xuống PDF thành công!`);
+        window.PdfPreviewModal.openSingle({
+          bytes: outBytes,
+          filename: `${baseName}_da-ky.pdf`,
+          title: `Xem trước PDF đã chèn ${state.placements.length} chữ ký`,
+        });
+        showAlert(alertEl, "success", `Đã chèn ${state.placements.length} chữ ký — kiểm tra vị trí thật trong khung xem trước rồi bấm Tải xuống.`);
       } catch (err) {
         showAlert(alertEl, "error", `Lỗi khi ký PDF: ${err.message}`);
       } finally {

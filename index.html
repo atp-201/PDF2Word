@@ -25,6 +25,7 @@
   <script src="js/vi-postprocess.js" defer></script>
   <script src="js/docx-builder.js" defer></script>
   <script src="js/converter.js" defer></script>
+  <script src="js/pdf-preview.js" defer></script>
   <script src="js/pdf-tools.js" defer></script>
   <script src="js/pdf-sign.js" defer></script>
   <script src="js/app.js" defer></script>
@@ -385,7 +386,7 @@
             <div class="toolbar-actions">
               <button id="mergeAddMoreBtn" class="btn-secondary-sm" type="button">+ Thêm file PDF</button>
               <button id="mergeClearBtn" class="btn-ghost-sm" type="button">Xóa tất cả</button>
-              <button id="mergeRunBtn" class="btn-success-sm" type="button">Gộp &amp; Tải PDF</button>
+              <button id="mergeRunBtn" class="btn-success-sm" type="button">Gộp &amp; Xem trước</button>
             </div>
           </div>
           <div id="mergeList" class="merge-list"></div>
@@ -420,7 +421,7 @@
             <div id="splitSummary" class="toolbar-summary">file.pdf • 0 trang</div>
             <div class="toolbar-actions">
               <button id="splitChangeBtn" class="btn-ghost-sm" type="button">Đổi file</button>
-              <button id="splitRunBtn" class="btn-success-sm" type="button">Tách &amp; Tải về</button>
+              <button id="splitRunBtn" class="btn-success-sm" type="button">Tách &amp; Xem trước</button>
             </div>
           </div>
 
@@ -481,7 +482,7 @@
               <button id="deleteApplyInputBtn" class="btn-secondary-sm" type="button">Đánh dấu</button>
               <button id="deleteResetBtn" class="btn-ghost-sm" type="button">Bỏ chọn</button>
               <button id="deleteChangeBtn" class="btn-ghost-sm" type="button">Đổi file</button>
-              <button id="deleteRunBtn" class="btn-danger-sm" type="button">Xóa trang &amp; Tải PDF</button>
+              <button id="deleteRunBtn" class="btn-danger-sm" type="button">Xóa trang &amp; Xem trước</button>
             </div>
           </div>
           <div id="deleteGrid" class="thumb-grid"></div>
@@ -517,7 +518,7 @@
               <button id="rotateAllRightBtn" class="btn-secondary-sm" type="button">↻ Xoay tất cả phải 90°</button>
               <button id="rotateResetBtn" class="btn-ghost-sm" type="button">Đặt lại</button>
               <button id="rotateChangeBtn" class="btn-ghost-sm" type="button">Đổi file</button>
-              <button id="rotateRunBtn" class="btn-success-sm" type="button">Lưu &amp; Tải PDF</button>
+              <button id="rotateRunBtn" class="btn-success-sm" type="button">Xoay &amp; Xem trước</button>
             </div>
           </div>
           <div id="rotateGrid" class="thumb-grid"></div>
@@ -553,7 +554,7 @@
               <button id="reorderReverseBtn" class="btn-secondary-sm" type="button">⇄ Đảo ngược thứ tự</button>
               <button id="reorderResetBtn" class="btn-ghost-sm" type="button">Khôi phục gốc</button>
               <button id="reorderChangeBtn" class="btn-ghost-sm" type="button">Đổi file</button>
-              <button id="reorderRunBtn" class="btn-success-sm" type="button">Lưu thứ tự &amp; Tải PDF</button>
+              <button id="reorderRunBtn" class="btn-success-sm" type="button">Lưu thứ tự &amp; Xem trước</button>
             </div>
           </div>
           <div id="reorderGrid" class="thumb-grid"></div>
@@ -628,7 +629,7 @@
             </div>
 
             <button id="signSaveBtn" class="btn-primary" type="button" disabled>
-              Lưu &amp; Tải PDF đã ký
+              Ký &amp; Xem trước PDF
             </button>
             <div id="signAlert" class="alert-box hidden" role="alert"></div>
           </div>

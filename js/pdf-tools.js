@@ -287,8 +287,13 @@
         }
 
         const outBytes = await merged.save();
-        downloadPdfBytes(outBytes, `${stripPdfExt(items[0].name)}_gop-${items.length}-file.pdf`);
-        showAlert(alertEl, "success", `Đã gộp thành công ${items.length} file (${merged.getPageCount()} trang)!`);
+        const outName = `${stripPdfExt(items[0].name)}_gop-${items.length}-file.pdf`;
+        window.PdfPreviewModal.openSingle({
+          bytes: outBytes,
+          filename: outName,
+          title: `Xem trước PDF đã gộp (${merged.getPageCount()} trang)`,
+        });
+        showAlert(alertEl, "success", `Đã gộp xong ${items.length} file (${merged.getPageCount()} trang) — kiểm tra trong khung xem trước rồi bấm Tải xuống.`);
       } catch (err) {
         showAlert(alertEl, "error", `Lỗi khi gộp PDF: ${err.message}`);
       } finally {
@@ -405,21 +410,35 @@
           const outDoc = await PDFDocument.create();
           const copied = await outDoc.copyPages(srcDoc, pages.map((p) => p - 1));
           copied.forEach((p) => outDoc.addPage(p));
-          downloadPdfBytes(await outDoc.save(), `${base}_trich-xuat.pdf`);
-          showAlert(alertEl, "success", `Đã trích xuất ${pages.length} trang thành file PDF!`);
+          const outBytes = await outDoc.save();
+          window.PdfPreviewModal.openSingle({
+            bytes: outBytes,
+            filename: `${base}_trich-xuat.pdf`,
+            title: `Xem trước PDF trích xuất (${pages.length} trang)`,
+          });
+          showAlert(alertEl, "success", `Đã trích xuất ${pages.length} trang — kiểm tra bản xem trước rồi bấm Tải xuống.`);
         } else if (mode === "every") {
           if (!window.JSZip) throw new Error("Thư viện JSZip chưa tải xong.");
           const zip = new window.JSZip();
+          const splitFiles = [];
           for (let i = 0; i < cur.numPages; i++) {
             const single = await PDFDocument.create();
             const [p] = await single.copyPages(srcDoc, [i]);
             single.addPage(p);
             const numStr = String(i + 1).padStart(String(cur.numPages).length, "0");
-            zip.file(`${base}_trang-${numStr}.pdf`, await single.save());
+            const fname = `${base}_trang-${numStr}.pdf`;
+            const bytes = await single.save();
+            zip.file(fname, bytes);
+            splitFiles.push({ name: fname, bytes });
           }
           const zipBlob = await zip.generateAsync({ type: "blob" });
-          downloadBlob(zipBlob, `${base}_tach-${cur.numPages}-trang.zip`);
-          showAlert(alertEl, "success", `Đã tách lẻ thành ${cur.numPages} file PDF và nén vào file .zip!`);
+          window.PdfPreviewModal.openMultiple({
+            files: splitFiles,
+            zipBlob,
+            zipFilename: `${base}_tach-${cur.numPages}-trang.zip`,
+            title: `Xem trước ${cur.numPages} trang PDF đã tách lẻ`,
+          });
+          showAlert(alertEl, "success", `Đã tách lẻ thành ${cur.numPages} file PDF — bạn có thể xem từng trang và tải tất cả (.zip) trong khung xem trước.`);
         } else {
           const rawGroups = rangeInput.value
             .split(";")
@@ -435,20 +454,34 @@
             const outDoc = await PDFDocument.create();
             const copied = await outDoc.copyPages(srcDoc, parsedGroups[0].map((p) => p - 1));
             copied.forEach((p) => outDoc.addPage(p));
-            downloadPdfBytes(await outDoc.save(), `${base}_phan-1.pdf`);
-            showAlert(alertEl, "success", `Đã tách thành công (${parsedGroups[0].length} trang)!`);
+            const outBytes = await outDoc.save();
+            window.PdfPreviewModal.openSingle({
+              bytes: outBytes,
+              filename: `${base}_phan-1.pdf`,
+              title: `Xem trước PDF đã tách (${parsedGroups[0].length} trang)`,
+            });
+            showAlert(alertEl, "success", `Đã tách xong (${parsedGroups[0].length} trang) — kiểm tra trong khung xem trước rồi bấm Tải xuống.`);
           } else {
             if (!window.JSZip) throw new Error("Thư viện JSZip chưa tải xong.");
             const zip = new window.JSZip();
+            const splitFiles = [];
             for (let gIdx = 0; gIdx < parsedGroups.length; gIdx++) {
               const outDoc = await PDFDocument.create();
               const copied = await outDoc.copyPages(srcDoc, parsedGroups[gIdx].map((p) => p - 1));
               copied.forEach((p) => outDoc.addPage(p));
-              zip.file(`${base}_phan-${gIdx + 1}.pdf`, await outDoc.save());
+              const fname = `${base}_phan-${gIdx + 1}.pdf`;
+              const bytes = await outDoc.save();
+              zip.file(fname, bytes);
+              splitFiles.push({ name: fname, bytes });
             }
             const zipBlob = await zip.generateAsync({ type: "blob" });
-            downloadBlob(zipBlob, `${base}_tach-${parsedGroups.length}-file.zip`);
-            showAlert(alertEl, "success", `Đã tách thành ${parsedGroups.length} file PDF và đóng gói vào .zip!`);
+            window.PdfPreviewModal.openMultiple({
+              files: splitFiles,
+              zipBlob,
+              zipFilename: `${base}_tach-${parsedGroups.length}-file.zip`,
+              title: `Xem trước ${parsedGroups.length} file PDF đã tách`,
+            });
+            showAlert(alertEl, "success", `Đã tách thành ${parsedGroups.length} file PDF — bạn có thể xem từng phần và tải về trong khung xem trước.`);
           }
         }
       } catch (err) {
@@ -583,11 +616,16 @@
         const copied = await outDoc.copyPages(srcDoc, keepIndices);
         copied.forEach((p) => outDoc.addPage(p));
 
-        downloadPdfBytes(await outDoc.save(), `${stripPdfExt(cur.name)}_da-xoa-trang.pdf`);
+        const outBytes = await outDoc.save();
+        window.PdfPreviewModal.openSingle({
+          bytes: outBytes,
+          filename: `${stripPdfExt(cur.name)}_da-xoa-trang.pdf`,
+          title: `Xem trước PDF sau khi xóa ${cur.toDelete.size} trang (còn ${keepIndices.length} trang)`,
+        });
         showAlert(
           alertEl,
           "success",
-          `Đã xóa ${cur.toDelete.size} trang và xuất file PDF mới (${keepIndices.length} trang)!`
+          `Đã xóa ${cur.toDelete.size} trang (còn ${keepIndices.length} trang) — kiểm tra trong khung xem trước rồi bấm Tải xuống.`
         );
       } catch (err) {
         showAlert(alertEl, "error", `Lỗi khi xóa trang: ${err.message}`);
@@ -734,8 +772,13 @@
           }
         });
 
-        downloadPdfBytes(await pdfDoc.save(), `${stripPdfExt(cur.name)}_da-xoay.pdf`);
-        showAlert(alertEl, "success", "Đã lưu và tải xuống file PDF đã xoay trang!");
+        const outBytes = await pdfDoc.save();
+        window.PdfPreviewModal.openSingle({
+          bytes: outBytes,
+          filename: `${stripPdfExt(cur.name)}_da-xoay.pdf`,
+          title: `Xem trước PDF đã xoay trang (${cur.numPages} trang)`,
+        });
+        showAlert(alertEl, "success", "Đã xoay trang xong — kiểm tra bản xem trước rồi bấm Tải xuống.");
       } catch (err) {
         showAlert(alertEl, "error", `Lỗi khi xoay trang PDF: ${err.message}`);
       } finally {
@@ -900,8 +943,13 @@
         const copied = await outDoc.copyPages(srcDoc, cur.order);
         copied.forEach((p) => outDoc.addPage(p));
 
-        downloadPdfBytes(await outDoc.save(), `${stripPdfExt(cur.name)}_da-sap-xep.pdf`);
-        showAlert(alertEl, "success", `Đã lưu và tải xuống file PDF theo thứ tự mới (${cur.order.length} trang)!`);
+        const outBytes = await outDoc.save();
+        window.PdfPreviewModal.openSingle({
+          bytes: outBytes,
+          filename: `${stripPdfExt(cur.name)}_da-sap-xep.pdf`,
+          title: `Xem trước PDF đã sắp xếp (${cur.order.length} trang)`,
+        });
+        showAlert(alertEl, "success", `Đã sắp xếp lại ${cur.order.length} trang — kiểm tra trong khung xem trước rồi bấm Tải xuống.`);
       } catch (err) {
         showAlert(alertEl, "error", `Lỗi khi sắp xếp trang PDF: ${err.message}`);
       } finally {
