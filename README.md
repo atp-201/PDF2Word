@@ -6,11 +6,12 @@
 
 - **100% bảo mật trên trình duyệt**: File PDF không bao giờ được tải lên máy chủ; toàn bộ quá trình đọc PDF, OCR và tạo `.docx` diễn ra cục bộ trong trình duyệt người dùng.
 - **3 chế độ xử lý linh hoạt**:
-  - **Tự động (Hybrid)**: Tự kiểm tra từng trang — trang văn bản gốc sẽ trích xuất trực tiếp (giữ tiêu đề, in đậm/nghiêng, căn lề); trang ảnh scan sẽ tự động chạy OCR.
+  - **Tự động (Hybrid)**: Tự kiểm tra từng trang — trích xuất trực tiếp trang văn bản gốc; tự động phát hiện trang ảnh scan **và cả các PDF scan có sẵn lớp OCR ẩn bị lỗi dấu tiếng Việt** để tự OCR lại.
   - **Bắt buộc OCR**: Ép chạy OCR toàn bộ trang (rất hữu ích cho PDF scan hoặc PDF tiếng Việt cũ bị lỗi font TCVN3/VNI).
   - **Chỉ văn bản gốc**: Trích xuất nhanh không tải mô hình OCR.
-- **OCR đa ngôn ngữ (10 ngôn ngữ)**: Tiếng Việt (`vie`), Tiếng Anh (`eng`), Nhật (`jpn`), Hàn (`kor`), Trung Giản thể (`chi_sim`), Trung Phồn thể (`chi_tra`), Pháp (`fra`), Đức (`deu`), Tây Ban Nha (`spa`), Thái (`tha`) — hỗ trợ kết hợp nhiều ngôn ngữ cùng lúc.
-- **Tiền xử lý ảnh scan cho tiếng Việt**: Tự động chuyển thang xám & cân bằng tương phản mềm để tăng độ chính xác nhận diện dấu tiếng Việt mà không làm mất nét mảnh.
+- **Nhận diện bảng biểu & trang khổ ngang (Landscape)**: Tự phát hiện khung bảng kẻ ô trên PDF scan, OCR riêng từng ô, hiển thị bảng chỉnh sửa trực tiếp trên trình duyệt và xuất thành bảng Word chuẩn (`docx.Table`) kèm tự động xoay khổ giấy ngang/dọc theo từng trang PDF gốc.
+- **Lọc con dấu đỏ & tiền xử lý ảnh scan**: Tự động xóa dấu mộc đỏ che chữ trước khi OCR (vẫn giữ nguyên chữ đen và chữ ký bút xanh), đồng thời cân bằng tương phản mềm để tăng độ chính xác nhận diện dấu tiếng Việt.
+- **OCR đa ngôn ngữ (10 ngôn ngữ)**: Tiếng Việt (`vie` — mặc định cho độ chính xác dấu cao nhất), Tiếng Anh (`eng`), Nhật (`jpn`), Hàn (`kor`), Trung Giản thể (`chi_sim`), Trung Phồn thể (`chi_tra`), Pháp (`fra`), Đức (`deu`), Tây Ban Nha (`spa`), Thái (`tha`).
 - **Xem trước & chỉnh sửa trực tiếp**: Xem ảnh thu nhỏ từng trang (nhấn để phóng to), kiểm tra độ tin cậy OCR, sửa nhanh lỗi chính tả ngay trên trình duyệt trước khi xuất `.docx`.
 - **Tùy biến Word đầu ra**: Chọn phạm vi trang (VD: `1-3, 5, 8-10`), độ phân giải OCR (150–260 DPI), font chữ (`Times New Roman`, `Arial`, `Calibri`, `Segoe UI`), cỡ chữ, ngắt trang, và tùy chọn đính kèm ảnh trang gốc để đối chiếu.
 

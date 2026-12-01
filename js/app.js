@@ -1,6 +1,7 @@
 /**
  * app.js
- * UI controller for PDF2Word OCR static web application.
+ * UI controller for PDF2Word OCR static web application,
+ * including live editable text & native Word table previews.
  */
 
 (function () {
@@ -15,7 +16,6 @@
     startTime: 0,
   };
 
-  // DOM References
   const el = {
     themeToggle: document.getElementById("themeToggle"),
     dropZone: document.getElementById("dropZone"),
@@ -33,6 +33,8 @@
     dpiSelect: document.getElementById("dpiSelect"),
     fontSelect: document.getElementById("fontSelect"),
     fontSizeSelect: document.getElementById("fontSizeSelect"),
+    detectTablesToggle: document.getElementById("detectTablesToggle"),
+    removeRedStampToggle: document.getElementById("removeRedStampToggle"),
     preprocessToggle: document.getElementById("preprocessToggle"),
     pageBreakToggle: document.getElementById("pageBreakToggle"),
     includeImageToggle: document.getElementById("includeImageToggle"),
@@ -88,6 +90,32 @@
     return cleaned.split(/\s+/).length;
   }
 
+  function getPagePlainText(page) {
+    if (page.table && Array.isArray(page.table.rows)) {
+      const parts = [];
+      const headerTxt =
+        typeof page.editedHeaderText === "string"
+          ? page.editedHeaderText
+          : (page.headerParagraphs || []).map((p) => p.text).join("\n");
+      if (headerTxt.trim()) parts.push(headerTxt.trim());
+
+      parts.push(
+        page.table.rows
+          .map((row) => row.map((c) => String(c || "").replace(/\n/g, " ")).join("\t"))
+          .join("\n")
+      );
+
+      const footerTxt =
+        typeof page.editedFooterText === "string"
+          ? page.editedFooterText
+          : (page.footerParagraphs || []).map((p) => p.text).join("\n");
+      if (footerTxt.trim()) parts.push(footerTxt.trim());
+      return parts.join("\n\n");
+    }
+
+    return page.isEdited ? page.editedText : page.rawText;
+  }
+
   function getSelectedMode() {
     for (const radio of el.modeRadios) {
       if (radio.checked) return radio.value;
@@ -112,6 +140,8 @@
     el.ocrSettingsBlock.style.pointerEvents = isTextOnly ? "none" : "auto";
     el.dpiSelect.disabled = isTextOnly;
     el.preprocessToggle.disabled = isTextOnly;
+    el.removeRedStampToggle.disabled = isTextOnly;
+    el.detectTablesToggle.disabled = isTextOnly;
   }
 
   function showAlert(type, message) {
@@ -151,10 +181,7 @@
       ? `${Math.round(confValues.reduce((a, b) => a + b, 0) / confValues.length)}%`
       : "—";
 
-    const totalWords = state.pages.reduce(
-      (sum, p) => sum + countWords(p.isEdited ? p.editedText : p.rawText),
-      0
-    );
+    const totalWords = state.pages.reduce((sum, p) => sum + countWords(getPagePlainText(p)), 0);
 
     el.statPages.textContent = String(total);
     el.statOcrPages.textContent = String(ocrPages.length);
@@ -262,13 +289,26 @@
 
     const pageTitle = document.createElement("span");
     pageTitle.textContent = `Trang ${page.pageNumber}`;
+    titleWrap.appendChild(pageTitle);
 
     const badge = document.createElement("span");
     badge.className = `method-badge ${page.method}`;
     badge.textContent = page.method === "ocr" ? "OCR Scan" : "Văn bản gốc";
-
-    titleWrap.appendChild(pageTitle);
     titleWrap.appendChild(badge);
+
+    if (page.methodNote) {
+      const noteBadge = document.createElement("span");
+      noteBadge.className = "info-badge";
+      noteBadge.textContent = page.methodNote;
+      titleWrap.appendChild(noteBadge);
+    }
+
+    if (page.orientation === "landscape") {
+      const orientBadge = document.createElement("span");
+      orientBadge.className = "orient-badge";
+      orientBadge.textContent = "Khổ ngang";
+      titleWrap.appendChild(orientBadge);
+    }
 
     if (page.method === "ocr" && typeof page.confidence === "number") {
       const conf = document.createElement("span");
@@ -297,21 +337,91 @@
     thumbWrap.appendChild(thumbImg);
     thumbWrap.addEventListener("click", () => openLightbox(page.previewDataUrl, `Trang ${page.pageNumber}`));
 
-    const editor = document.createElement("textarea");
-    editor.className = "page-editor";
-    editor.value = page.rawText;
-    editor.placeholder = "(Không tìm thấy văn bản trên trang này — bạn có thể nhập nội dung trực tiếp hoặc thử chế độ Bắt buộc OCR)";
-    editor.setAttribute("aria-label", `Nội dung trang ${page.pageNumber}`);
+    const contentCol = document.createElement("div");
+    contentCol.className = "page-card-content";
 
-    editor.addEventListener("input", () => {
-      page.editedText = editor.value;
-      page.isEdited = editor.value !== page.rawText;
-      editedTag.classList.toggle("hidden", !page.isEdited);
-      updateStats();
-    });
+    if (page.table && Array.isArray(page.table.rows) && page.table.rows.length > 0) {
+      // Optional header text above table
+      const headerInitial = (page.headerParagraphs || []).map((p) => p.text).join("\n");
+      if (headerInitial) {
+        const headerEditor = document.createElement("textarea");
+        headerEditor.className = "page-editor page-editor-compact";
+        headerEditor.value = headerInitial;
+        headerEditor.setAttribute("aria-label", `Tiêu đề phía trên bảng trang ${page.pageNumber}`);
+        headerEditor.addEventListener("input", () => {
+          page.editedHeaderText = headerEditor.value;
+          page.isEdited = true;
+          editedTag.classList.remove("hidden");
+          updateStats();
+        });
+        contentCol.appendChild(headerEditor);
+      }
+
+      // Live editable HTML table
+      const tableWrap = document.createElement("div");
+      tableWrap.className = "table-preview-wrap";
+
+      const tbl = document.createElement("table");
+      tbl.className = "preview-table";
+      const tbody = document.createElement("tbody");
+
+      page.table.rows.forEach((rowCells, rIdx) => {
+        const tr = document.createElement("tr");
+        rowCells.forEach((cellVal, cIdx) => {
+          const td = document.createElement("td");
+          td.contentEditable = "true";
+          td.spellcheck = false;
+          td.textContent = cellVal || "";
+          td.addEventListener("input", () => {
+            page.table.rows[rIdx][cIdx] = td.innerText.replace(/\r\n/g, "\n").trim();
+            page.isEdited = true;
+            editedTag.classList.remove("hidden");
+            updateStats();
+          });
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+
+      tbl.appendChild(tbody);
+      tableWrap.appendChild(tbl);
+      contentCol.appendChild(tableWrap);
+
+      // Optional footer text below table
+      const footerInitial = (page.footerParagraphs || []).map((p) => p.text).join("\n");
+      if (footerInitial) {
+        const footerEditor = document.createElement("textarea");
+        footerEditor.className = "page-editor page-editor-compact";
+        footerEditor.value = footerInitial;
+        footerEditor.setAttribute("aria-label", `Chú thích dưới bảng trang ${page.pageNumber}`);
+        footerEditor.addEventListener("input", () => {
+          page.editedFooterText = footerEditor.value;
+          page.isEdited = true;
+          editedTag.classList.remove("hidden");
+          updateStats();
+        });
+        contentCol.appendChild(footerEditor);
+      }
+    } else {
+      const editor = document.createElement("textarea");
+      editor.className = "page-editor";
+      editor.value = page.rawText;
+      editor.placeholder =
+        "(Không tìm thấy văn bản trên trang này — bạn có thể nhập nội dung trực tiếp hoặc thử chế độ Bắt buộc OCR)";
+      editor.setAttribute("aria-label", `Nội dung trang ${page.pageNumber}`);
+
+      editor.addEventListener("input", () => {
+        page.editedText = editor.value;
+        page.isEdited = editor.value !== page.rawText;
+        editedTag.classList.toggle("hidden", !page.isEdited);
+        updateStats();
+      });
+
+      contentCol.appendChild(editor);
+    }
 
     body.appendChild(thumbWrap);
-    body.appendChild(editor);
+    body.appendChild(contentCol);
 
     card.appendChild(head);
     card.appendChild(body);
@@ -331,7 +441,6 @@
       return;
     }
 
-    // Pre-validate page range
     try {
       window.PdfConverter.parsePageRange(el.pageRangeInput.value, state.pdfDoc.numPages);
     } catch (err) {
@@ -358,8 +467,10 @@
           mode,
           languages,
           pageRange: el.pageRangeInput.value,
-          ocrScale: Number(el.dpiSelect.value) || 2.7,
+          ocrScale: Number(el.dpiSelect.value) || 2.8,
           preprocess: el.preprocessToggle.checked,
+          removeRedStamp: el.removeRedStampToggle.checked,
+          detectTables: el.detectTablesToggle.checked,
           includeImage: el.includeImageToggle.checked,
           signal: state.abortController.signal,
         },
@@ -378,10 +489,18 @@
       const elapsedSec = (performance.now() - state.startTime) / 1000;
       updateStats(elapsedSec);
 
-      setProgress(100, "Chuyển đổi hoàn tất!", `Đã xử lý ${convertedPages.length} trang trong ${elapsedSec.toFixed(1)} giây`);
-      el.previewSubtitle.textContent = "Bạn có thể sửa trực tiếp văn bản bên dưới trước khi tải file Word (.docx)";
+      setProgress(
+        100,
+        "Chuyển đổi hoàn tất!",
+        `Đã xử lý ${convertedPages.length} trang trong ${elapsedSec.toFixed(1)} giây`
+      );
+      el.previewSubtitle.textContent =
+        "Bạn có thể sửa trực tiếp văn bản hoặc từng ô bảng bên dưới trước khi tải file Word (.docx)";
       el.exportActions.classList.remove("hidden");
-      showAlert("success", `Hoàn tất! Đã chuyển đổi ${convertedPages.length} trang. Nhấn "Tải Word (.docx)" để lưu file.`);
+      showAlert(
+        "success",
+        `Hoàn tất! Đã chuyển đổi ${convertedPages.length} trang. Nhấn "Tải Word (.docx)" để lưu file.`
+      );
     } catch (err) {
       if (err && err.message === "CANCELLED") {
         await window.PdfConverter.terminateOcrWorker();
@@ -453,9 +572,7 @@
 
   async function copyAllText() {
     if (!state.pages.length) return;
-    const text = state.pages
-      .map((p) => (p.isEdited ? p.editedText : p.rawText))
-      .join("\n\n---\n\n");
+    const text = state.pages.map((p) => getPagePlainText(p)).join("\n\n---\n\n");
 
     try {
       await navigator.clipboard.writeText(text);
@@ -465,7 +582,10 @@
         el.copyAllBtn.innerHTML = oldHtml;
       }, 1800);
     } catch (_) {
-      showAlert("warning", "Trình duyệt không cho phép sao chép tự động. Bạn có thể chọn văn bản trong khung xem trước để sao chép.");
+      showAlert(
+        "warning",
+        "Trình duyệt không cho phép sao chép tự động. Bạn có thể chọn văn bản trong khung xem trước để sao chép."
+      );
     }
   }
 
@@ -473,7 +593,6 @@
   function bindEvents() {
     el.themeToggle.addEventListener("click", toggleTheme);
 
-    // Drop zone interactions
     el.dropZone.addEventListener("click", () => el.fileInput.click());
     el.dropZone.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") {
@@ -520,7 +639,6 @@
     el.copyAllBtn.addEventListener("click", copyAllText);
   }
 
-  /* -------------------- Bootstrap -------------------- */
   document.addEventListener("DOMContentLoaded", () => {
     initTheme();
     syncModeVisibility();

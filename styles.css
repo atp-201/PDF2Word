@@ -967,6 +967,74 @@ html, body {
   font-weight: 600;
 }
 
+.info-badge {
+  font-size: 0.71rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.orient-badge {
+  font-size: 0.71rem;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.page-card-content {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.page-editor-compact {
+  min-height: 62px;
+}
+
+.table-preview-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  min-width: 520px;
+}
+
+.preview-table th,
+.preview-table td {
+  border: 1px solid var(--border);
+  padding: 6px 8px;
+  vertical-align: top;
+  text-align: left;
+  white-space: pre-wrap;
+  min-width: 60px;
+}
+
+.preview-table tr:first-child td {
+  background: var(--surface-muted);
+  font-weight: 700;
+  text-align: center;
+}
+
+.preview-table td[contenteditable="true"]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: var(--accent-soft);
+}
+
 /* Image Lightbox Modal */
 .lightbox {
   position: fixed;

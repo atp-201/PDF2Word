@@ -1,7 +1,8 @@
 /**
  * converter.js
  * Core 100% browser-based PDF analysis, digital text layout extraction (PDF.js),
- * scan image preprocessing, and multi-language OCR engine (Tesseract.js v5).
+ * broken embedded OCR layer detection, red-stamp removal, table grid detection,
+ * and multi-language cell-by-cell / full-page OCR engine (Tesseract.js v5).
  */
 
 (function (global) {
@@ -22,7 +23,6 @@
       throw new Error("Thư viện PDF.js chưa tải xong. Vui lòng kiểm tra kết nối mạng và tải lại trang.");
     }
 
-    // Use a same-origin Blob wrapper to prevent cross-origin Worker restrictions
     try {
       const workerBlob = new Blob([`importScripts("${PDFJS_WORKER_URL}");`], {
         type: "application/javascript",
@@ -35,13 +35,8 @@
     workerConfigured = true;
   }
 
-  /**
-   * Load PDF document from ArrayBuffer with full CMap & standard font support
-   * (crucial for Vietnamese, Japanese, Korean, and Chinese PDFs)
-   */
   async function loadPdfDocument(arrayBuffer) {
     ensurePdfJsConfigured();
-    // Pass a copy because PDF.js transfers/detaches the underlying ArrayBuffer to the worker
     const dataCopy = new Uint8Array(arrayBuffer.slice(0));
     const loadingTask = global.pdfjsLib.getDocument({
       data: dataCopy,
@@ -60,9 +55,6 @@
     }
   }
 
-  /**
-   * Parse page range string like "1-3, 5, 8-10" into sorted unique 1-based page numbers
-   */
   function parsePageRange(rangeStr, totalPages) {
     const trimmed = (rangeStr || "").trim();
     if (!trimmed) {
@@ -86,9 +78,7 @@
         if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end > totalPages) {
           throw new Error(`Khoảng trang "${part}" vượt quá phạm vi tài liệu (1–${totalPages}).`);
         }
-        for (let p = start; p <= end; p++) {
-          pages.add(p);
-        }
+        for (let p = start; p <= end; p++) pages.add(p);
       } else {
         const num = Number(part);
         if (!Number.isInteger(num) || num < 1 || num > totalPages) {
@@ -105,9 +95,6 @@
     return Array.from(pages).sort((a, b) => a - b);
   }
 
-  /**
-   * Render a PDF page onto an HTMLCanvasElement at the given scale
-   */
   async function renderPageToCanvas(page, scale) {
     const viewport = page.getViewport({ scale });
     const canvas = document.createElement("canvas");
@@ -128,12 +115,15 @@
   }
 
   /**
-   * Gently preprocess scanned page image for better OCR accuracy:
-   * - Convert to luminance grayscale
-   * - Percentile-based contrast stretch (2%–98%) so faded text becomes dark and gray paper turns white
-   *   without destroying thin Vietnamese diacritics
+   * Preprocess scanned page image for high-accuracy Vietnamese & multilingual OCR:
+   * 1. Optional Red Stamp Removal: removes red/pink official stamps (R clearly > G & B)
+   *    while keeping black text and blue pen handwriting intact.
+   * 2. Grayscale conversion + gentle percentile contrast stretch (preserves fine Vietnamese diacritics).
    */
-  function preprocessCanvasForOCR(sourceCanvas) {
+  function preprocessCanvasForOCR(sourceCanvas, options = {}) {
+    const removeRedStamp = options.removeRedStamp !== false;
+    const enhanceContrast = options.enhanceContrast !== false;
+
     const out = document.createElement("canvas");
     out.width = sourceCanvas.width;
     out.height = sourceCanvas.height;
@@ -146,52 +136,73 @@
     const histogram = new Uint32Array(256);
     const pixelCount = len / 4;
 
-    // 1. Grayscale conversion + histogram
     for (let i = 0; i < len; i += 4) {
-      const gray = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
-      data[i] = gray;
-      data[i + 1] = gray;
-      data[i + 2] = gray;
-      histogram[gray]++;
-    }
+      let r = data[i];
+      let g = data[i + 1];
+      let b = data[i + 2];
 
-    // 2. Find 1.5% low and 97% high percentiles for gentle contrast normalization
-    const lowTarget = Math.floor(pixelCount * 0.015);
-    const highTarget = Math.floor(pixelCount * 0.97);
+      // Remove red/crimson/pink stamp ink while keeping dark black text & blue ink
+      if (removeRedStamp) {
+        const rg = r - g;
+        const rb = r - b;
+        // Distinct red/magenta seal ink (not dark black text where r,g,b are all low)
+        if (r > 95 && rg > 24 && rb > 20 && (r > 130 || (rg > 32 && rb > 28))) {
+          r = 255;
+          g = 255;
+          b = 255;
+        }
+      }
 
-    let acc = 0;
-    let minVal = 0;
-    let maxVal = 255;
-
-    for (let v = 0; v < 256; v++) {
-      acc += histogram[v];
-      if (acc >= lowTarget) {
-        minVal = v;
-        break;
+      if (enhanceContrast) {
+        const gray = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+        data[i] = gray;
+        data[i + 1] = gray;
+        data[i + 2] = gray;
+        histogram[gray]++;
+      } else {
+        data[i] = r;
+        data[i + 1] = g;
+        data[i + 2] = b;
       }
     }
 
-    acc = 0;
-    for (let v = 0; v < 256; v++) {
-      acc += histogram[v];
-      if (acc >= highTarget) {
-        maxVal = v;
-        break;
-      }
-    }
+    if (enhanceContrast) {
+      const lowTarget = Math.floor(pixelCount * 0.012);
+      const highTarget = Math.floor(pixelCount * 0.96);
 
-    const range = Math.max(1, maxVal - minVal);
-    if (range < 245 && range > 20) {
-      const scale = 255 / range;
-      for (let i = 0; i < len; i += 4) {
-        let val = (data[i] - minVal) * scale;
-        // Mild gamma boost for crisp text edges while keeping white background pure white
-        if (val > 230) val = 255;
-        else if (val < 0) val = 0;
-        const clamped = Math.round(val);
-        data[i] = clamped;
-        data[i + 1] = clamped;
-        data[i + 2] = clamped;
+      let acc = 0;
+      let minVal = 0;
+      let maxVal = 255;
+
+      for (let v = 0; v < 256; v++) {
+        acc += histogram[v];
+        if (acc >= lowTarget) {
+          minVal = v;
+          break;
+        }
+      }
+
+      acc = 0;
+      for (let v = 0; v < 256; v++) {
+        acc += histogram[v];
+        if (acc >= highTarget) {
+          maxVal = v;
+          break;
+        }
+      }
+
+      const range = Math.max(1, maxVal - minVal);
+      if (range < 245 && range > 20) {
+        const scale = 255 / range;
+        for (let i = 0; i < len; i += 4) {
+          let val = (data[i] - minVal) * scale;
+          if (val > 228) val = 255;
+          else if (val < 0) val = 0;
+          const clamped = Math.round(val);
+          data[i] = clamped;
+          data[i + 1] = clamped;
+          data[i + 2] = clamped;
+        }
       }
     }
 
@@ -200,8 +211,243 @@
   }
 
   /**
-   * Convert a canvas to JPEG Uint8Array (for optional embedding inside .docx)
+   * Crop a rectangular region from a canvas and add clean white padding around it
+   * (Tesseract LSTM performs substantially better with generous white margins)
    */
+  function cropCanvasWithPadding(sourceCanvas, x, y, w, h, padding = 18) {
+    const sx = Math.max(0, Math.floor(x));
+    const sy = Math.max(0, Math.floor(y));
+    const sw = Math.min(sourceCanvas.width - sx, Math.max(1, Math.floor(w)));
+    const sh = Math.min(sourceCanvas.height - sy, Math.max(1, Math.floor(h)));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = sw + padding * 2;
+    canvas.height = sh + padding * 2;
+
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(sourceCanvas, sx, sy, sw, sh, padding, padding, sw, sh);
+    return canvas;
+  }
+
+  /**
+   * Quick check whether a cropped canvas region actually contains dark ink
+   */
+  function hasSignificantInk(canvas, threshold = 185, minDarkPixels = 16) {
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    let count = 0;
+    // Sample every 2nd pixel for speed
+    for (let i = 0; i < data.length; i += 8) {
+      if (data[i] < threshold && data[i + 1] < threshold && data[i + 2] < threshold) {
+        count++;
+        if (count >= minDarkPixels) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Detect ruled table grid lines on a scanned or rendered page canvas.
+   * Returns { tableX0, tableX1, tableY0, tableY1, colXs, rowYs } or null if no bordered table is present.
+   */
+  function detectTableGrid(canvas) {
+    const W = canvas.width;
+    const H = canvas.height;
+    if (W < 300 || H < 300) return null;
+
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const data = ctx.getImageData(0, 0, W, H).data;
+
+    // Build compact binary dark map (1 = dark ink/line, 0 = white)
+    const dark = new Uint8Array(W * H);
+    for (let p = 0, i = 0; i < data.length; p++, i += 4) {
+      dark[p] = (data[i] + data[i + 1] + data[i + 2]) < 540 ? 1 : 0; // avg < 180
+    }
+
+    // 1. Find long horizontal dark lines (allowing tiny 5px scan breaks)
+    const minHRun = Math.floor(W * 0.45);
+    const hCandidates = [];
+    const marginX = Math.floor(W * 0.015);
+    const marginY = Math.floor(H * 0.015);
+
+    for (let y = marginY; y < H - marginY; y++) {
+      const rowOffset = y * W;
+      let runStart = -1;
+      let gap = 0;
+      let bestStart = 0;
+      let bestEnd = 0;
+
+      for (let x = marginX; x < W - marginX; x++) {
+        // Check a 3px vertical band to tolerate slight 0.5-deg scan skew
+        const isDark =
+          dark[rowOffset + x] ||
+          (y > 0 && dark[rowOffset - W + x]) ||
+          (y + 1 < H && dark[rowOffset + W + x]);
+
+        if (isDark) {
+          if (runStart === -1) runStart = x;
+          gap = 0;
+        } else if (runStart !== -1) {
+          gap++;
+          if (gap > 6) {
+            const end = x - gap;
+            if (end - runStart > bestEnd - bestStart) {
+              bestStart = runStart;
+              bestEnd = end;
+            }
+            runStart = -1;
+            gap = 0;
+          }
+        }
+      }
+      if (runStart !== -1) {
+        const end = W - marginX - 1 - gap;
+        if (end - runStart > bestEnd - bestStart) {
+          bestStart = runStart;
+          bestEnd = end;
+        }
+      }
+
+      if (bestEnd - bestStart >= minHRun) {
+        hCandidates.push({ y, x0: bestStart, x1: bestEnd, len: bestEnd - bestStart });
+      }
+    }
+
+    if (hCandidates.length < 3) return null;
+
+    // Group adjacent y rows into distinct horizontal lines
+    const hLines = [];
+    for (const c of hCandidates) {
+      const prev = hLines[hLines.length - 1];
+      if (prev && c.y - prev.yMax <= 8) {
+        prev.yMax = c.y;
+        prev.ySum += c.y;
+        prev.count++;
+        prev.x0 = Math.min(prev.x0, c.x0);
+        prev.x1 = Math.max(prev.x1, c.x1);
+      } else {
+        hLines.push({ yMin: c.y, yMax: c.y, ySum: c.y, count: 1, x0: c.x0, x1: c.x1 });
+      }
+    }
+
+    const mergedHLines = hLines
+      .map((l) => ({
+        y: Math.round(l.ySum / l.count),
+        x0: l.x0,
+        x1: l.x1,
+        len: l.x1 - l.x0,
+      }))
+      .filter((l) => l.len >= minHRun);
+
+    if (mergedHLines.length < 3) return null;
+
+    // Determine dominant table horizontal span using median x0 and x1
+    const tableX0 = Math.round(median(mergedHLines.map((l) => l.x0)));
+    const tableX1 = Math.round(median(mergedHLines.map((l) => l.x1)));
+    const tableW = tableX1 - tableX0;
+    if (tableW < W * 0.45) return null;
+
+    // Filter horizontal lines consistent with the table span
+    const tableHLines = mergedHLines.filter(
+      (l) => Math.abs(l.x0 - tableX0) < tableW * 0.12 && Math.abs(l.x1 - tableX1) < tableW * 0.12
+    );
+    if (tableHLines.length < 3) return null;
+
+    const tableY0 = tableHLines[0].y;
+    const tableY1 = tableHLines[tableHLines.length - 1].y;
+    const tableH = tableY1 - tableY0;
+    if (tableH < H * 0.18) return null;
+
+    // 2. Find vertical column lines spanning the table height
+    const minVRun = Math.floor(tableH * 0.65);
+    const vCandidates = [];
+    const searchX0 = Math.max(0, tableX0 - 12);
+    const searchX1 = Math.min(W - 1, tableX1 + 12);
+
+    for (let x = searchX0; x <= searchX1; x++) {
+      let darkCount = 0;
+      let longestRun = 0;
+      let curRun = 0;
+      let gap = 0;
+
+      for (let y = tableY0; y <= tableY1; y++) {
+        const rowOffset = y * W;
+        const isDark =
+          dark[rowOffset + x] ||
+          (x > 0 && dark[rowOffset + x - 1]) ||
+          (x + 1 < W && dark[rowOffset + x + 1]);
+
+        if (isDark) {
+          darkCount++;
+          curRun++;
+          gap = 0;
+          if (curRun > longestRun) longestRun = curRun;
+        } else {
+          gap++;
+          if (gap > 8) {
+            curRun = 0;
+            gap = 0;
+          }
+        }
+      }
+
+      if (longestRun >= minVRun || darkCount >= tableH * 0.72) {
+        vCandidates.push(x);
+      }
+    }
+
+    if (vCandidates.length < 3) return null;
+
+    // Merge adjacent x positions into distinct vertical column dividers
+    const vGroups = [];
+    for (const x of vCandidates) {
+      const prev = vGroups[vGroups.length - 1];
+      if (prev && x - prev.xMax <= 10) {
+        prev.xMax = x;
+        prev.sum += x;
+        prev.count++;
+      } else {
+        vGroups.push({ xMin: x, xMax: x, sum: x, count: 1 });
+      }
+    }
+
+    let colXs = vGroups.map((g) => Math.round(g.sum / g.count));
+
+    // Ensure left & right table borders are present
+    if (Math.abs(colXs[0] - tableX0) > 25) colXs.unshift(tableX0);
+    if (Math.abs(colXs[colXs.length - 1] - tableX1) > 25) colXs.push(tableX1);
+
+    // Filter out tiny spurious columns (< 28px wide)
+    const cleanCols = [colXs[0]];
+    for (let i = 1; i < colXs.length; i++) {
+      if (colXs[i] - cleanCols[cleanCols.length - 1] >= 28) {
+        cleanCols.push(colXs[i]);
+      }
+    }
+
+    // Filter out tiny spurious rows (< 24px tall)
+    const rawRows = tableHLines.map((l) => l.y);
+    const cleanRows = [rawRows[0]];
+    for (let i = 1; i < rawRows.length; i++) {
+      if (rawRows[i] - cleanRows[cleanRows.length - 1] >= 24) {
+        cleanRows.push(rawRows[i]);
+      }
+    }
+
+    if (cleanCols.length < 3 || cleanRows.length < 3) return null;
+
+    return {
+      tableX0: cleanCols[0],
+      tableX1: cleanCols[cleanCols.length - 1],
+      tableY0: cleanRows[0],
+      tableY1: cleanRows[cleanRows.length - 1],
+      colXs: cleanCols,
+      rowYs: cleanRows,
+    };
+  }
+
   async function canvasToJpegBytes(canvas, quality = 0.82) {
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
     if (!blob) return null;
@@ -221,9 +467,72 @@
   }
 
   /**
-   * Extract structured paragraphs (headings, bold/italic, alignment) from a digital PDF page
+   * Detect whether extracted digital text is genuinely clean vs a broken/garbled
+   * embedded OCR layer (very common in Vietnamese PDFs scanned with English-only OCR!).
    */
-  async function extractDigitalText(page) {
+  function assessDigitalTextQuality(fullText, selectedLanguages = []) {
+    const nonSpace = (fullText || "").replace(/\s+/g, "");
+    if (nonSpace.length < 25) {
+      return { isClean: false, reason: "Trang không có văn bản gốc (PDF scan)" };
+    }
+
+    // 1. Replacement characters (\uFFFD)
+    const replacementCount = (nonSpace.match(/\uFFFD/g) || []).length;
+    if (replacementCount / nonSpace.length >= 0.05) {
+      return { isClean: false, reason: "Phát hiện lỗi mã hóa font chữ" };
+    }
+
+    const words = fullText.trim().split(/\s+/).filter(Boolean);
+    if (words.length < 5) {
+      return { isClean: false, reason: "Quá ít văn bản gốc" };
+    }
+
+    const expectsVietnamese = selectedLanguages.includes("vie");
+    const expectsGermanOrFrench =
+      selectedLanguages.includes("deu") ||
+      selectedLanguages.includes("fra") ||
+      selectedLanguages.includes("spa");
+
+    // 2. Non-Vietnamese European diacritics (ü, ä, ö, ç, ñ, ï, ë) — classic signature
+    //    of English/Latin scanner OCR misreading Vietnamese marks (e.g. "chüng", "närn", "tçii", "duçc")
+    if (expectsVietnamese && !expectsGermanOrFrench) {
+      const foreignMarks = (fullText.match(/[üäöçñïëÿåøÜÄÖÇÑÏËß£¥§¦¬]/g) || []).length;
+      if (foreignMarks >= 2 && foreignMarks / words.length >= 0.012) {
+        return { isClean: false, reason: "Phát hiện lớp OCR cũ bị lỗi dấu tiếng Việt" };
+      }
+    }
+
+    // 3. Corrupted words: mid-word digits/symbols or mid-word uppercase I/O/U (e.g. "th6ng", "1iu", "trInh", "cUa", "c%1", "k&")
+    let suspiciousWords = 0;
+    for (const rawWord of words) {
+      // Strip edge punctuation
+      const w = rawWord.replace(/^[("'«„\-–—]+|[.,;:!?)}"'»]+$/g, "");
+      if (w.length < 2) continue;
+
+      // Skip legitimate codes/URLs/dates/document numbers like "22-KH/TU", "02-CTr/BCĐTW", "theodoinq.dcs.vn", "100%"
+      if (/[/\\@]|^[0-9]+[%.,:/-][0-9A-Za-zÀ-ỹ/-]*$|^[A-Z0-9-]+$/.test(w)) continue;
+      if (/\.(vn|com|org|net|gov|edu)\b/i.test(w)) continue;
+
+      const hasMidDigitOrSymbol =
+        /[a-zà-ỹ][0-9%&$#*][a-zà-ỹ]/i.test(w) ||
+        /^[0-9][a-zà-ỹ]{2,}$/.test(w) ||
+        /[a-zà-ỹ][&%$#]$/.test(w);
+
+      const hasBrokenInnerCaps = /^[a-zà-ỹ]{1,4}[IOUC][a-zà-ỹ]{1,4}$/.test(w);
+
+      if (hasMidDigitOrSymbol || hasBrokenInnerCaps) {
+        suspiciousWords++;
+      }
+    }
+
+    if (suspiciousWords >= 3 && suspiciousWords / words.length >= 0.035) {
+      return { isClean: false, reason: "Phát hiện lớp OCR ẩn bị lỗi ký tự" };
+    }
+
+    return { isClean: true, reason: "" };
+  }
+
+  async function extractDigitalText(page, selectedLanguages) {
     const viewport = page.getViewport({ scale: 1.0 });
     const pageWidth = viewport.width || 595;
     const textContent = await page.getTextContent();
@@ -237,7 +546,7 @@
       const tx = item.transform || [12, 0, 0, 12, 0, 0];
       const fontSize = Math.hypot(tx[0], tx[1]) || Math.abs(tx[3]) || 12;
       const x = tx[4];
-      const y = tx[5]; // PDF coordinate: bottom-left origin
+      const y = tx[5];
       const width = item.width || 0;
 
       const styleInfo = styles[item.fontName] || {};
@@ -245,31 +554,18 @@
       const bold = /bold|black|heavy|demi|semibold|medi/.test(fontDesc);
       const italics = /italic|oblique/.test(fontDesc);
 
-      rawItems.push({
-        str: item.str,
-        x,
-        y,
-        width,
-        fontSize,
-        bold,
-        italics,
-      });
+      rawItems.push({ str: item.str, x, y, width, fontSize, bold, italics });
     }
-
-    const totalNonSpaceChars = rawItems.reduce((sum, it) => sum + it.str.replace(/\s+/g, "").length, 0);
-    const replacementChars = rawItems.reduce((sum, it) => sum + (it.str.match(/\uFFFD/g) || []).length, 0);
-    const hasQualityDigitalText =
-      totalNonSpaceChars >= 25 && (totalNonSpaceChars === 0 || replacementChars / totalNonSpaceChars < 0.08);
 
     if (rawItems.length === 0) {
       return {
         hasQualityDigitalText: false,
+        qualityReason: "Trang ảnh scan (không có văn bản gốc)",
         paragraphs: [],
         rawText: "",
       };
     }
 
-    // 1. Group items into visual lines by Y coordinate (top-to-bottom => descending PDF Y)
     rawItems.sort((a, b) => b.y - a.y || a.x - b.x);
 
     const lines = [];
@@ -285,11 +581,7 @@
       }
 
       if (!targetLine) {
-        lines.push({
-          y: item.y,
-          avgFontSize: item.fontSize,
-          items: [item],
-        });
+        lines.push({ y: item.y, avgFontSize: item.fontSize, items: [item] });
       } else {
         targetLine.items.push(item);
         targetLine.avgFontSize =
@@ -297,7 +589,6 @@
       }
     }
 
-    // 2. Sort lines top-to-bottom and items within each line left-to-right
     lines.sort((a, b) => b.y - a.y);
 
     const builtLines = [];
@@ -332,12 +623,7 @@
         ) {
           prevRun.text += piece;
         } else {
-          runs.push({
-            text: piece,
-            bold: it.bold,
-            italics: it.italics,
-            sizePt: it.fontSize,
-          });
+          runs.push({ text: piece, bold: it.bold, italics: it.italics, sizePt: it.fontSize });
         }
       }
 
@@ -372,8 +658,6 @@
     }
 
     const bodyFontSize = median(allFontSizes);
-
-    // 3. Merge lines into clean paragraphs
     const paragraphs = [];
     let current = null;
 
@@ -394,7 +678,6 @@
         line.alignment !== current.alignment ||
         looksLikeListStart(line.text) ||
         Math.abs(current.lastY - line.y) > Math.max(current.fontSize, line.fontSize) * 1.65 ||
-        // Previous line ended significantly before the right margin -> likely end of paragraph
         (current.lastWidth < pageWidth * 0.62 && /[\.\!\?\:\;»”"]$/.test(current.text));
 
       if (shouldStartNew) {
@@ -409,7 +692,6 @@
         };
         paragraphs.push(current);
       } else {
-        // Handle hyphenated word wrap cleanly
         const endsWithHyphen = /[\-‐]$/.test(current.text) && !/\s-$/.test(current.text);
         if (endsWithHyphen) {
           current.text = current.text.slice(0, -1) + line.text;
@@ -417,12 +699,7 @@
           if (lastRun) lastRun.text = lastRun.text.replace(/[\-‐]$/, "");
         } else {
           current.text += " " + line.text;
-          current.runs.push({
-            text: " ",
-            bold: false,
-            italics: false,
-            sizePt: line.fontSize,
-          });
+          current.runs.push({ text: " ", bold: false, italics: false, sizePt: line.fontSize });
         }
 
         for (const r of line.runs) {
@@ -439,17 +716,16 @@
     }
 
     const rawText = paragraphs.map((p) => p.text).join("\n\n");
+    const quality = assessDigitalTextQuality(rawText, selectedLanguages);
 
     return {
-      hasQualityDigitalText,
+      hasQualityDigitalText: quality.isClean,
+      qualityReason: quality.reason,
       paragraphs,
       rawText,
     };
   }
 
-  /**
-   * Acquire or reuse a Tesseract.js v5 worker for the selected languages
-   */
   async function getOcrWorker(langString, onLogger) {
     if (!global.Tesseract || !global.Tesseract.createWorker) {
       throw new Error("Thư viện OCR (Tesseract.js) chưa tải xong. Vui lòng kiểm tra kết nối mạng và tải lại trang.");
@@ -469,9 +745,7 @@
 
     const worker = await global.Tesseract.createWorker(langString, 1, {
       logger: (msg) => {
-        if (typeof onLogger === "function") {
-          onLogger(msg);
-        }
+        if (typeof onLogger === "function") onLogger(msg);
       },
     });
 
@@ -491,8 +765,38 @@
   }
 
   /**
-   * Convert Tesseract v5 structured blocks into clean Word paragraphs
+   * Clean OCR cell text: preserve intentional bullet/list line breaks while joining wrapped prose lines
    */
+  function cleanCellOcrText(raw) {
+    if (!raw) return "";
+    const lines = raw
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((l) => l.replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+
+    if (lines.length === 0) return "";
+
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (i === 0) {
+        out.push(line);
+      } else if (looksLikeListStart(line) || /^[-–—•▪]/.test(line)) {
+        out.push(line);
+      } else {
+        const prev = out[out.length - 1];
+        if (/[\-‐]$/.test(prev) && !/\s-$/.test(prev)) {
+          out[out.length - 1] = prev.slice(0, -1) + line;
+        } else {
+          out[out.length - 1] = prev + " " + line;
+        }
+      }
+    }
+
+    return out.join("\n").trim();
+  }
+
   function parseOcrDataToParagraphs(data, canvasWidth) {
     const paragraphs = [];
     const lineHeights = [];
@@ -522,56 +826,65 @@
 
           if (validLines.length === 0) continue;
 
-          // Join wrapped lines inside paragraph cleanly
-          let combined = "";
-          for (let i = 0; i < validLines.length; i++) {
-            const lineText = validLines[i].text;
-            if (i === 0) {
-              combined = lineText;
-            } else if (/[\-‐]$/.test(combined) && !/\s-$/.test(combined)) {
-              combined = combined.slice(0, -1) + lineText;
+          // Split paragraph cleanly if a bullet/numbered item starts mid-block
+          const groups = [];
+          for (const vl of validLines) {
+            if (groups.length === 0 || looksLikeListStart(vl.text)) {
+              groups.push([vl]);
             } else {
-              combined += " " + lineText;
+              groups[groups.length - 1].push(vl);
             }
           }
 
-          combined = combined.trim();
-          if (!combined) continue;
-
-          // Estimate alignment & heading from OCR bounding boxes
-          let alignment = "left";
-          let heading = null;
-
-          const firstBbox = validLines[0].bbox;
-          if (validLines.length <= 2 && firstBbox && canvasWidth > 0) {
-            const boxWidth = firstBbox.x1 - firstBbox.x0;
-            const boxCenter = (firstBbox.x0 + firstBbox.x1) / 2;
-            const avgHeight =
-              validLines.reduce((s, l) => s + (l.bbox ? l.bbox.y1 - l.bbox.y0 : medianLineHeight), 0) /
-              validLines.length;
-
-            if (boxWidth < canvasWidth * 0.72 && Math.abs(boxCenter - canvasWidth / 2) < canvasWidth * 0.08) {
-              alignment = "center";
+          for (const grp of groups) {
+            let combined = "";
+            for (let i = 0; i < grp.length; i++) {
+              const lineText = grp[i].text;
+              if (i === 0) {
+                combined = lineText;
+              } else if (/[\-‐]$/.test(combined) && !/\s-$/.test(combined)) {
+                combined = combined.slice(0, -1) + lineText;
+              } else {
+                combined += " " + lineText;
+              }
             }
 
-            if (medianLineHeight > 0 && combined.length <= 140) {
-              if (avgHeight >= medianLineHeight * 1.48) heading = 1;
-              else if (avgHeight >= medianLineHeight * 1.24) heading = 2;
+            combined = combined.trim();
+            if (!combined) continue;
+
+            let alignment = "left";
+            let heading = null;
+            const firstBbox = grp[0].bbox;
+
+            if (grp.length <= 2 && firstBbox && canvasWidth > 0) {
+              const boxWidth = firstBbox.x1 - firstBbox.x0;
+              const boxCenter = (firstBbox.x0 + firstBbox.x1) / 2;
+              const avgHeight =
+                grp.reduce((s, l) => s + (l.bbox ? l.bbox.y1 - l.bbox.y0 : medianLineHeight), 0) /
+                grp.length;
+
+              if (boxWidth < canvasWidth * 0.72 && Math.abs(boxCenter - canvasWidth / 2) < canvasWidth * 0.08) {
+                alignment = "center";
+              }
+
+              if (medianLineHeight > 0 && combined.length <= 140) {
+                if (avgHeight >= medianLineHeight * 1.48) heading = 1;
+                else if (avgHeight >= medianLineHeight * 1.24) heading = 2;
+              }
             }
+
+            paragraphs.push({
+              heading,
+              alignment,
+              text: combined,
+              bold: Boolean(heading),
+              italics: false,
+            });
           }
-
-          paragraphs.push({
-            heading,
-            alignment,
-            text: combined,
-            bold: Boolean(heading),
-            italics: false,
-          });
         }
       }
     }
 
-    // Fallback to plain data.text if blocks weren't populated
     if (paragraphs.length === 0 && data && data.text) {
       const plainBlocks = data.text
         .replace(/\r\n/g, "\n")
@@ -580,13 +893,7 @@
         .filter(Boolean);
 
       for (const txt of plainBlocks) {
-        paragraphs.push({
-          heading: null,
-          alignment: "left",
-          text: txt,
-          bold: false,
-          italics: false,
-        });
+        paragraphs.push({ heading: null, alignment: "left", text: txt, bold: false, italics: false });
       }
     }
 
@@ -595,16 +902,144 @@
   }
 
   /**
-   * Main conversion pipeline: iterates through selected PDF pages, decides digital vs OCR,
-   * reports granular progress, and streams each completed page to the UI.
+   * OCR a page containing a detected bordered table:
+   * - Header region above table -> structured paragraphs
+   * - Each table cell (r, c) -> isolated crop + white padding + PSM 6 OCR -> real Word Table
+   * - Footer region below table -> structured paragraphs
+   */
+  async function ocrPageWithTable(worker, ocrCanvas, grid, onCellProgress, checkCancelled) {
+    const W = ocrCanvas.width;
+    const H = ocrCanvas.height;
+
+    const headerParagraphs = [];
+    const footerParagraphs = [];
+    const confidences = [];
+
+    // 1. Header above table
+    if (grid.tableY0 > 35) {
+      const headerCrop = cropCanvasWithPadding(ocrCanvas, 0, 0, W, Math.max(1, grid.tableY0 - 6), 16);
+      if (hasSignificantInk(headerCrop, 185, 30)) {
+        await worker.setParameters({ tessedit_pageseg_mode: "3" });
+        const { data } = await worker.recognize(headerCrop, {}, { blocks: true });
+        checkCancelled();
+        const parsed = parseOcrDataToParagraphs(data, headerCrop.width);
+        headerParagraphs.push(...parsed.paragraphs);
+        if (typeof data.confidence === "number" && parsed.rawText) confidences.push(data.confidence);
+      }
+    }
+
+    // 2. Table cells (r, c)
+    const numRows = grid.rowYs.length - 1;
+    const numCols = grid.colXs.length - 1;
+    const totalCells = numRows * numCols;
+    const tableTotalW = Math.max(1, grid.tableX1 - grid.tableX0);
+
+    const colWidthsPct = [];
+    for (let c = 0; c < numCols; c++) {
+      colWidthsPct.push(((grid.colXs[c + 1] - grid.colXs[c]) / tableTotalW) * 100);
+    }
+
+    await worker.setParameters({ tessedit_pageseg_mode: "6" });
+
+    const rows = [];
+    let processedCells = 0;
+
+    for (let r = 0; r < numRows; r++) {
+      const rowCells = [];
+      const y0 = grid.rowYs[r];
+      const y1 = grid.rowYs[r + 1];
+
+      for (let c = 0; c < numCols; c++) {
+        checkCancelled();
+        const x0 = grid.colXs[c];
+        const x1 = grid.colXs[c + 1];
+
+        // Inset inside cell borders so black grid lines are never passed to Tesseract
+        const insetX = Math.min(6, Math.floor((x1 - x0) * 0.08));
+        const insetY = Math.min(6, Math.floor((y1 - y0) * 0.08));
+        const cw = Math.max(1, x1 - x0 - insetX * 2);
+        const ch = Math.max(1, y1 - y0 - insetY * 2);
+
+        const cellCanvas = cropCanvasWithPadding(ocrCanvas, x0 + insetX, y0 + insetY, cw, ch, 20);
+        let cellText = "";
+
+        if (hasSignificantInk(cellCanvas, 185, 10)) {
+          const { data } = await worker.recognize(cellCanvas);
+          checkCancelled();
+          cellText = cleanCellOcrText(data.text);
+          if (typeof data.confidence === "number" && cellText) {
+            confidences.push(data.confidence);
+          }
+        }
+
+        rowCells.push(cellText);
+        processedCells++;
+        if (typeof onCellProgress === "function") {
+          onCellProgress(processedCells, totalCells, r + 1, numRows);
+        }
+      }
+
+      rows.push(rowCells);
+    }
+
+    // Reset worker back to automatic page segmentation
+    await worker.setParameters({ tessedit_pageseg_mode: "3" });
+
+    // 3. Footer below table
+    if (H - grid.tableY1 > 40) {
+      const footerCrop = cropCanvasWithPadding(
+        ocrCanvas,
+        0,
+        grid.tableY1 + 6,
+        W,
+        Math.max(1, H - grid.tableY1 - 6),
+        16
+      );
+      if (hasSignificantInk(footerCrop, 185, 30)) {
+        const { data } = await worker.recognize(footerCrop, {}, { blocks: true });
+        checkCancelled();
+        const parsed = parseOcrDataToParagraphs(data, footerCrop.width);
+        footerParagraphs.push(...parsed.paragraphs);
+        if (typeof data.confidence === "number" && parsed.rawText) confidences.push(data.confidence);
+      }
+    }
+
+    const avgConfidence = confidences.length
+      ? Math.round(confidences.reduce((a, b) => a + b, 0) / confidences.length)
+      : null;
+
+    // Build plain text representation for copy/word count
+    const tablePlain = rows.map((r) => r.map((c) => c.replace(/\n/g, " ")).join(" | ")).join("\n");
+    const rawTextParts = [];
+    if (headerParagraphs.length) rawTextParts.push(headerParagraphs.map((p) => p.text).join("\n\n"));
+    if (tablePlain) rawTextParts.push(tablePlain);
+    if (footerParagraphs.length) rawTextParts.push(footerParagraphs.map((p) => p.text).join("\n\n"));
+
+    return {
+      headerParagraphs,
+      footerParagraphs,
+      table: {
+        colWidthsPct,
+        rows,
+      },
+      confidence: avgConfidence,
+      rawText: rawTextParts.join("\n\n"),
+    };
+  }
+
+  /**
+   * Main conversion pipeline
    */
   async function convertPdfPages(pdfDoc, options, callbacks) {
     const pageNumbers = parsePageRange(options.pageRange, pdfDoc.numPages);
     const total = pageNumbers.length;
-    const mode = options.mode || "auto"; // 'auto' | 'ocr' | 'text'
-    const langString = (options.languages && options.languages.length > 0 ? options.languages : ["vie", "eng"]).join("+");
-    const ocrScale = Number(options.ocrScale) || 2.7;
+    const mode = options.mode || "auto";
+    const languages = options.languages && options.languages.length > 0 ? options.languages : ["vie"];
+    const langString = languages.join("+");
+    const ocrScale = Number(options.ocrScale) || 2.8;
     const preprocess = options.preprocess !== false;
+    const removeRedStamp = options.removeRedStamp !== false;
+    const detectTables = options.detectTables !== false;
     const includeImage = Boolean(options.includeImage);
 
     const results = [];
@@ -632,17 +1067,18 @@
       notify(
         basePct + slicePct * 0.05,
         `Đang đọc trang ${pageNumber} (${idx + 1}/${total})...`,
-        "Phân tích cấu trúc PDF và tạo hình thu nhỏ"
+        "Phân tích hướng trang, văn bản gốc và cấu trúc bảng"
       );
 
       const page = await pdfDoc.getPage(pageNumber);
       checkCancelled();
 
-      // Generate small thumbnail for the preview UI
+      const baseViewport = page.getViewport({ scale: 1.0 });
+      const orientation = baseViewport.width > baseViewport.height ? "landscape" : "portrait";
+
       const thumbRender = await renderPageToCanvas(page, 0.45);
       const previewDataUrl = thumbRender.canvas.toDataURL("image/jpeg", 0.72);
 
-      // Optional higher-res image for embedding inside the Word file
       let imageBytes = null;
       let imageWidth = 0;
       let imageHeight = 0;
@@ -654,12 +1090,14 @@
       }
 
       let useOcr = mode === "ocr";
+      let autoOcrReason = "";
       let digitalResult = null;
 
       if (mode !== "ocr") {
-        digitalResult = await extractDigitalText(page);
+        digitalResult = await extractDigitalText(page, languages);
         if (mode === "auto" && !digitalResult.hasQualityDigitalText) {
           useOcr = true;
+          autoOcrReason = digitalResult.qualityReason || "Trang scan";
         }
       }
 
@@ -668,9 +1106,14 @@
       if (!useOcr && digitalResult) {
         pageResult = {
           pageNumber,
+          orientation,
           method: "text",
+          methodNote: "",
           confidence: null,
           paragraphs: digitalResult.paragraphs,
+          headerParagraphs: [],
+          footerParagraphs: [],
+          table: null,
           rawText: digitalResult.rawText,
           editedText: digitalResult.rawText,
           isEdited: false,
@@ -681,34 +1124,43 @@
         };
       } else {
         notify(
-          basePct + slicePct * 0.18,
-          `Trang ${pageNumber} (${idx + 1}/${total}): Đang chuẩn bị OCR...`,
-          `Ngôn ngữ: ${langString.replace(/\+/g, ", ")}`
+          basePct + slicePct * 0.14,
+          `Trang ${pageNumber} (${idx + 1}/${total}): Đang render ảnh độ phân giải cao...`,
+          autoOcrReason ? `${autoOcrReason} → tự động chạy OCR (${langString})` : `Ngôn ngữ OCR: ${langString.replace(/\+/g, ", ")}`
         );
 
         const highResRender = await renderPageToCanvas(page, ocrScale);
         checkCancelled();
 
-        const ocrCanvas = preprocess ? preprocessCanvasForOCR(highResRender.canvas) : highResRender.canvas;
+        const ocrCanvas =
+          preprocess || removeRedStamp
+            ? preprocessCanvasForOCR(highResRender.canvas, {
+                removeRedStamp,
+                enhanceContrast: preprocess,
+              })
+            : highResRender.canvas;
+
+        // Detect bordered table grid if enabled
+        const tableGrid = detectTables ? detectTableGrid(ocrCanvas) : null;
 
         currentOcrLogger = (m) => {
           if (!m || !m.status) return;
           const p = typeof m.progress === "number" ? m.progress : 0;
           if (m.status === "loading tesseract core" || m.status === "initializing tesseract") {
             notify(
-              basePct + slicePct * 0.25,
+              basePct + slicePct * 0.22,
               `Trang ${pageNumber} (${idx + 1}/${total}): Khởi tạo bộ máy OCR...`,
               "Lần đầu chạy sẽ tải WebAssembly OCR vào bộ nhớ đệm trình duyệt"
             );
           } else if (m.status === "loading language traineddata") {
             notify(
-              basePct + slicePct * (0.25 + p * 0.2),
+              basePct + slicePct * (0.22 + p * 0.2),
               `Đang tải gói ngôn ngữ OCR (${langString})... ${Math.round(p * 100)}%`,
-              "Dữ liệu sẽ được cache lại cho các lần chuyển đổi tiếp theo"
+              "Dữ liệu chất lượng cao sẽ được cache lại cho các lần sau"
             );
-          } else if (m.status === "recognizing text") {
+          } else if (!tableGrid && m.status === "recognizing text") {
             notify(
-              basePct + slicePct * (0.45 + p * 0.52),
+              basePct + slicePct * (0.42 + p * 0.54),
               `Đang OCR trang ${pageNumber} (${idx + 1}/${total})... ${Math.round(p * 100)}%`,
               `Đang nhận diện ký tự (${langString.replace(/\+/g, " + ")})`
             );
@@ -720,25 +1172,76 @@
         });
         checkCancelled();
 
-        const { data } = await worker.recognize(ocrCanvas, {}, { blocks: true });
-        checkCancelled();
+        if (tableGrid) {
+          const numRows = tableGrid.rowYs.length - 1;
+          const numCols = tableGrid.colXs.length - 1;
 
-        const parsed = parseOcrDataToParagraphs(data, ocrCanvas.width);
-        const confidence = typeof data.confidence === "number" ? Math.round(data.confidence) : null;
+          notify(
+            basePct + slicePct * 0.35,
+            `Trang ${pageNumber}: Phát hiện bảng ${numRows} hàng × ${numCols} cột`,
+            "Đang nhận diện OCR từng ô để giữ nguyên cấu trúc bảng Word..."
+          );
 
-        pageResult = {
-          pageNumber,
-          method: "ocr",
-          confidence,
-          paragraphs: parsed.paragraphs,
-          rawText: parsed.rawText,
-          editedText: parsed.rawText,
-          isEdited: false,
-          previewDataUrl,
-          imageBytes,
-          imageWidth,
-          imageHeight,
-        };
+          const tableRes = await ocrPageWithTable(
+            worker,
+            ocrCanvas,
+            tableGrid,
+            (doneCells, totalCells, curRow, totalRows) => {
+              const cellFrac = doneCells / Math.max(1, totalCells);
+              notify(
+                basePct + slicePct * (0.35 + cellFrac * 0.62),
+                `Trang ${pageNumber}: OCR bảng (${doneCells}/${totalCells} ô — hàng ${curRow}/${totalRows})`,
+                `Phát hiện bảng ${numRows}×${numCols} • Giữ nguyên bố cục cột trong Word`
+              );
+            },
+            checkCancelled
+          );
+
+          pageResult = {
+            pageNumber,
+            orientation,
+            method: "ocr",
+            methodNote: `Bảng ${numRows}×${numCols}`,
+            confidence: tableRes.confidence,
+            paragraphs: [],
+            headerParagraphs: tableRes.headerParagraphs,
+            footerParagraphs: tableRes.footerParagraphs,
+            table: tableRes.table,
+            rawText: tableRes.rawText,
+            editedText: tableRes.rawText,
+            isEdited: false,
+            previewDataUrl,
+            imageBytes,
+            imageWidth,
+            imageHeight,
+          };
+        } else {
+          await worker.setParameters({ tessedit_pageseg_mode: "3" });
+          const { data } = await worker.recognize(ocrCanvas, {}, { blocks: true });
+          checkCancelled();
+
+          const parsed = parseOcrDataToParagraphs(data, ocrCanvas.width);
+          const confidence = typeof data.confidence === "number" ? Math.round(data.confidence) : null;
+
+          pageResult = {
+            pageNumber,
+            orientation,
+            method: "ocr",
+            methodNote: autoOcrReason ? "Tự động OCR lại" : "",
+            confidence,
+            paragraphs: parsed.paragraphs,
+            headerParagraphs: [],
+            footerParagraphs: [],
+            table: null,
+            rawText: parsed.rawText,
+            editedText: parsed.rawText,
+            isEdited: false,
+            previewDataUrl,
+            imageBytes,
+            imageWidth,
+            imageHeight,
+          };
+        }
       }
 
       results.push(pageResult);
@@ -750,7 +1253,11 @@
       notify(
         ((idx + 1) / total) * 100,
         `Hoàn tất trang ${pageNumber} (${idx + 1}/${total})`,
-        pageResult.method === "ocr" ? "Đã nhận diện bằng OCR" : "Đã trích xuất văn bản gốc"
+        pageResult.table
+          ? `Đã nhận diện bảng ${pageResult.table.rows.length}×${pageResult.table.colWidthsPct.length}`
+          : pageResult.method === "ocr"
+          ? "Đã nhận diện bằng OCR"
+          : "Đã trích xuất văn bản gốc"
       );
     }
 

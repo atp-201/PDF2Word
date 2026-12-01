@@ -146,7 +146,7 @@
           <div id="ocrSettingsBlock" class="form-group">
             <div class="label-row">
               <label class="form-label">Ngôn ngữ nhận diện OCR</label>
-              <span id="selectedLangCount" class="muted-tag">2 ngôn ngữ đã chọn</span>
+              <span id="selectedLangCount" class="muted-tag">1 ngôn ngữ đã chọn</span>
             </div>
             <div id="langGrid" class="lang-grid" role="group" aria-label="Chọn ngôn ngữ OCR">
               <label class="lang-chip">
@@ -154,7 +154,7 @@
                 <span>Tiếng Việt</span>
               </label>
               <label class="lang-chip">
-                <input type="checkbox" value="eng" checked />
+                <input type="checkbox" value="eng" />
                 <span>Tiếng Anh</span>
               </label>
               <label class="lang-chip">
@@ -190,7 +190,7 @@
                 <span>Tiếng Thái</span>
               </label>
             </div>
-            <p class="field-hint">Mẹo: Chọn đúng 1–2 ngôn ngữ có trong tài liệu sẽ giúp OCR chính xác và nhanh hơn. Lần đầu chọn ngôn ngữ mới trình duyệt sẽ tải gói dữ liệu (~4–15 MB) và lưu vào bộ nhớ đệm.</p>
+            <p class="field-hint">Mẹo: Để riêng <strong>Tiếng Việt</strong> cho tài liệu thuần Việt để nhận diện dấu chính xác nhất; chỉ chọn thêm Tiếng Anh/ngôn ngữ khác khi tài liệu song ngữ.</p>
           </div>
 
           <!-- Two-column compact controls -->
@@ -204,8 +204,8 @@
               <label class="form-label" for="dpiSelect">Độ phân giải OCR</label>
               <select id="dpiSelect" class="select-input">
                 <option value="2.0">Chuẩn (~150 DPI — Nhanh)</option>
-                <option value="2.7" selected>Cao (~200 DPI — Khuyên dùng)</option>
-                <option value="3.5">Rất cao (~260 DPI — Chữ nhỏ)</option>
+                <option value="2.8" selected>Cao (~210 DPI — Khuyên dùng)</option>
+                <option value="3.5">Rất cao (~260 DPI — Chữ nhỏ / bảng)</option>
               </select>
             </div>
           </div>
@@ -234,6 +234,22 @@
 
           <!-- Toggle Options -->
           <div class="checkbox-list">
+            <label class="toggle-row">
+              <input id="detectTablesToggle" type="checkbox" checked />
+              <span>
+                <strong>Nhận diện bảng biểu (Table) &amp; khổ ngang</strong>
+                <small>Tự phát hiện khung bảng kẻ ô, OCR từng ô riêng biệt và tạo bảng Word chuẩn</small>
+              </span>
+            </label>
+
+            <label class="toggle-row">
+              <input id="removeRedStampToggle" type="checkbox" checked />
+              <span>
+                <strong>Lọc con dấu đỏ che chữ</strong>
+                <small>Tự động xóa dấu mộc đỏ trước khi OCR (vẫn giữ chữ đen &amp; bút xanh)</small>
+              </span>
+            </label>
+
             <label class="toggle-row">
               <input id="preprocessToggle" type="checkbox" checked />
               <span>
