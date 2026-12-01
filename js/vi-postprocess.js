@@ -135,7 +135,70 @@
     return out;
   }
 
+  /**
+   * Detect words that look suspicious in Vietnamese OCR output even if Tesseract
+   * reported moderate/high confidence (e.g. stray symbols, merged words, broken glyphs,
+   * non-Vietnamese letter pairs).
+   */
+  function findSuspiciousWords(text, expectVietnamese = true) {
+    if (!text) return [];
+    const tokens = String(text).split(/\s+/).filter(Boolean);
+    const flagged = [];
+    const seen = new Set();
+
+    for (const raw of tokens) {
+      const cleaned = raw.replace(/^[("'«„\-–—•▪*]+|[.,;:!?)}"'»]+$/g, "");
+      if (!cleaned || cleaned.length < 2) continue;
+
+      // Skip standard dates, numbers, percentages, URLs, and Vietnamese admin doc codes
+      if (/^\d+([.,:/-]\d+)*%?$/.test(cleaned)) continue;
+      if (/^(https?:\/\/|www\.)/i.test(cleaned) || /\.(vn|com|org|net|gov|edu)\b/i.test(cleaned)) continue;
+      if (/^\d{1,4}-[A-ZĐ]{1,6}\/[A-ZĐ0-9]{2,12}$/.test(cleaned)) continue;
+      if (/^[A-ZĐ]{2,10}$/.test(cleaned)) continue; // acronyms like UBND, HĐND, MTTQ, KHCN, ĐMST, CĐS, KPI
+
+      let reason = "";
+
+      // 1. Strange punctuation/symbols embedded inside a word (e.g. "số41⁄{", "h9'p", "c%1", "k&")
+      if (/[⁄{}\[\]|~`^£¥§¦¬@#$%&_\\]/.test(cleaned)) {
+        reason = "Ký tự lạ trong từ";
+      }
+      // 2. Digits glued directly to Vietnamese letters (not valid doc codes)
+      else if (/[a-zà-ỹ]\d|\d[a-zà-ỹ]/i.test(cleaned) && !/^\d+[a-z]?$/i.test(cleaned)) {
+        reason = "Chữ dính số";
+      }
+      // 3. Mid-word unexpected uppercase inside a lowercase word (e.g. "trInh", "cOng")
+      else if (/^[a-zà-ỹ]{1,5}[A-ZĐ][a-zà-ỹ]{1,5}$/.test(cleaned)) {
+        reason = "Chữ hoa bất thường giữa từ";
+      }
+      // 4. Vietnamese-specific impossible patterns
+      else if (expectVietnamese) {
+        if (/[üäöçñïëÿåøß]/i.test(cleaned)) {
+          reason = "Dấu không thuộc tiếng Việt";
+        } else if (/[aàáảãạăằắẳẵặâầấẩẫậeèéẻẽẹêềếểễệiìíỉĩịoòóỏõọôồốổỗộơờớởỡợuùúủũụưừứửữựyỳýỷỹỵ]v$/i.test(cleaned) && !/^(tv|cv|sv|hv|bv|dv)$/i.test(cleaned)) {
+          // Vietnamese words never end with vowel + "v" (classic descender clip of "y": ngàv, đâv, auv)
+          reason = "Nghi ngờ mất nét chữ y/q";
+        } else if (/[bcdfghjklmnpqrstvwxz]{4,}/i.test(cleaned) && !/^ngh/i.test(cleaned)) {
+          reason = "Cụm phụ âm bất thường";
+        } else if (cleaned.length >= 10 && /[a-zà-ỹ]{10,}/i.test(cleaned)) {
+          // Vietnamese words are single-syllable (max ~7 letters like "nghiêng", "chuyển"); >=10 letters means glued words!
+          reason = "Nghi ngờ dính chữ / thiếu dấu cách";
+        }
+      }
+
+      if (reason) {
+        const key = cleaned.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          flagged.push({ word: cleaned, reason });
+        }
+      }
+    }
+
+    return flagged;
+  }
+
   global.ViPostProcess = {
     cleanVietnameseText,
+    findSuspiciousWords,
   };
 })(window);

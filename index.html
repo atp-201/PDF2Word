@@ -283,26 +283,6 @@
               </span>
             </label>
           </div>
-
-          <!-- Optional Ultra-Accurate AI OCR (Gemini 2.5 Flash BYOK) -->
-          <div class="ai-ocr-box">
-            <label class="toggle-row">
-              <input id="useGeminiToggle" type="checkbox" />
-              <span>
-                <strong>AI OCR siêu chính xác ~99.9% (Gemini Flash — tùy chọn)</strong>
-                <small>Đọc chuẩn từng dấu tiếng Việt, chữ viết tay, dấu đỏ và bảng phức tạp bằng API Key miễn phí của bạn</small>
-              </span>
-            </label>
-            <div id="geminiKeyPanel" class="ai-key-panel hidden">
-              <label class="form-label" for="geminiApiKeyInput">Google Gemini API Key (chỉ lưu cục bộ trên trình duyệt bạn)</label>
-              <input id="geminiApiKeyInput" class="text-input" type="password" placeholder="Dán API Key (bắt đầu bằng AIza...)" autocomplete="off" />
-              <p class="field-hint">
-                Lấy key miễn phí trong 30 giây tại
-                <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a>.
-                Ảnh trang PDF sẽ gửi trực tiếp từ trình duyệt tới Google Gemini API (không qua máy chủ trung gian).
-              </p>
-            </div>
-          </div>
         </div>
 
         <!-- Primary Action Buttons -->
@@ -384,6 +364,9 @@
             <strong id="statElapsed">0s</strong>
           </div>
         </div>
+
+        <!-- Proofreading Warning Banner -->
+        <div id="reviewBanner" class="review-banner hidden" role="status"></div>
 
         <!-- Empty State -->
         <div id="emptyPreview" class="empty-preview">

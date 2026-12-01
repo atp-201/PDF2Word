@@ -1,7 +1,7 @@
 /**
  * app.js
  * UI controller for PDF2Word OCR static web application,
- * including live editable text & native Word table previews.
+ * including live editable text/table previews and interactive OCR proofreading highlights.
  */
 
 (function () {
@@ -39,9 +39,6 @@
     preprocessToggle: document.getElementById("preprocessToggle"),
     pageBreakToggle: document.getElementById("pageBreakToggle"),
     includeImageToggle: document.getElementById("includeImageToggle"),
-    useGeminiToggle: document.getElementById("useGeminiToggle"),
-    geminiKeyPanel: document.getElementById("geminiKeyPanel"),
-    geminiApiKeyInput: document.getElementById("geminiApiKeyInput"),
 
     convertBtn: document.getElementById("convertBtn"),
     cancelBtn: document.getElementById("cancelBtn"),
@@ -62,6 +59,7 @@
     statConfidence: document.getElementById("statConfidence"),
     statWords: document.getElementById("statWords"),
     statElapsed: document.getElementById("statElapsed"),
+    reviewBanner: document.getElementById("reviewBanner"),
     emptyPreview: document.getElementById("emptyPreview"),
     pagesContainer: document.getElementById("pagesContainer"),
   };
@@ -147,12 +145,6 @@
     el.removeRedStampToggle.disabled = isTextOnly;
     el.detectTablesToggle.disabled = isTextOnly;
     el.viSpellFixToggle.disabled = isTextOnly;
-    el.useGeminiToggle.disabled = isTextOnly;
-  }
-
-  function syncGeminiVisibility() {
-    const enabled = el.useGeminiToggle.checked;
-    el.geminiKeyPanel.classList.toggle("hidden", !enabled);
   }
 
   function showAlert(type, message) {
@@ -180,8 +172,45 @@
     el.pagesContainer.classList.add("hidden");
     el.exportActions.classList.add("hidden");
     el.statsStrip.classList.add("hidden");
+    el.reviewBanner.classList.add("hidden");
+    el.reviewBanner.textContent = "";
     el.emptyPreview.classList.remove("hidden");
     el.previewSubtitle.textContent = "Kết quả trích xuất / OCR sẽ hiển thị trực tiếp tại đây";
+  }
+
+  function updateReviewBanner() {
+    if (!state.pages.length) {
+      el.reviewBanner.classList.add("hidden");
+      return;
+    }
+
+    const ocrPages = state.pages.filter((p) => p.method === "ocr");
+    if (!ocrPages.length) {
+      el.reviewBanner.classList.add("hidden");
+      return;
+    }
+
+    let unresolvedCount = 0;
+    const affectedPages = [];
+
+    for (const p of ocrPages) {
+      const rem = (p.reviewWarnings || []).filter((w) => !w.resolved).length;
+      if (rem > 0) {
+        unresolvedCount += rem;
+        affectedPages.push(`Trang ${p.pageNumber} (${rem})`);
+      }
+    }
+
+    el.reviewBanner.classList.remove("hidden");
+    if (unresolvedCount > 0) {
+      el.reviewBanner.className = "review-banner warn";
+      el.reviewBanner.innerHTML =
+        `<span>⚠️</span><div><strong>Cần đọc soát lại ${unresolvedCount} vị trí nghi ngờ sai chính tả / độ tin cậy thấp</strong> (${affectedPages.join(", ")}). Nhấn trực tiếp vào từng thẻ vàng hoặc ô bảng tô vàng bên dưới để nhảy tới sửa trước khi tải file Word.</div>`;
+    } else {
+      el.reviewBanner.className = "review-banner clean";
+      el.reviewBanner.innerHTML =
+        `<span>✓</span><div><strong>Rất sạch!</strong> Không còn vị trí nghi ngờ sai chính tả nào chưa soát. Bạn có thể tải file Word (.docx) ngay.</div>`;
+    }
   }
 
   function updateStats(elapsedSec) {
@@ -202,6 +231,7 @@
       el.statElapsed.textContent = `${elapsedSec.toFixed(1)}s`;
     }
     el.statsStrip.classList.remove("hidden");
+    updateReviewBanner();
   }
 
   /* -------------------- File Handling -------------------- */
@@ -284,6 +314,24 @@
     document.body.appendChild(overlay);
   }
 
+  /**
+   * Focus and highlight a specific word inside a textarea for 1-click proofreading
+   */
+  function jumpToWordInTextarea(textarea, word) {
+    if (!textarea || !word) return;
+    textarea.focus();
+    const val = textarea.value;
+    const idx = val.toLowerCase().indexOf(word.toLowerCase());
+    if (idx !== -1) {
+      textarea.setSelectionRange(idx, idx + word.length);
+      // Approximate vertical scroll to line
+      const linesBefore = val.slice(0, idx).split("\n").length - 1;
+      const lineHeight = parseFloat(getComputedStyle(textarea).lineHeight) || 22;
+      textarea.scrollTop = Math.max(0, linesBefore * lineHeight - textarea.clientHeight * 0.35);
+    }
+    textarea.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
   /* -------------------- Page Preview Card -------------------- */
   function appendPageCard(page) {
     el.emptyPreview.classList.add("hidden");
@@ -328,19 +376,120 @@
       titleWrap.appendChild(conf);
     }
 
+    // Per-page review counter badge
+    const reviewStatusBadge = document.createElement("span");
+    const warnings = page.reviewWarnings || [];
+    const syncPageReviewBadge = () => {
+      if (page.method !== "ocr") {
+        reviewStatusBadge.classList.add("hidden");
+        return;
+      }
+      const rem = warnings.filter((w) => !w.resolved).length;
+      if (rem > 0) {
+        reviewStatusBadge.className = "warn-badge";
+        reviewStatusBadge.textContent = `⚠ ${rem} cần soát`;
+      } else {
+        reviewStatusBadge.className = "ok-badge";
+        reviewStatusBadge.textContent = "✓ Đã soát";
+      }
+    };
+    syncPageReviewBadge();
+    if (page.method === "ocr") titleWrap.appendChild(reviewStatusBadge);
+
     const editedTag = document.createElement("span");
     editedTag.className = "edited-indicator hidden";
     editedTag.textContent = "Đã chỉnh sửa";
 
     head.appendChild(titleWrap);
     head.appendChild(editedTag);
+    card.appendChild(head);
+
+    // References to editable targets so warning chips can jump directly to them
+    let mainTextarea = null;
+    let headerTextarea = null;
+    let footerTextarea = null;
+    const tdMap = new Map();
+    const chipRefs = [];
+
+    const refreshWarningChips = () => {
+      chipRefs.forEach(({ warn, btn }) => {
+        btn.classList.toggle("resolved", Boolean(warn.resolved));
+      });
+      syncPageReviewBadge();
+      updateReviewBanner();
+    };
+
+    // Per-page interactive proofreading strip (if OCR flagged suspicious words/cells)
+    if (warnings.length > 0) {
+      const strip = document.createElement("div");
+      strip.className = "review-strip";
+
+      const stripTitle = document.createElement("div");
+      stripTitle.className = "review-strip-title";
+      stripTitle.textContent = `⚠ Vị trí nghi ngờ cần đọc lại (${warnings.length}) — nhấn vào thẻ để nhảy tới chỗ cần sửa:`;
+      strip.appendChild(stripTitle);
+
+      const chipsWrap = document.createElement("div");
+      chipsWrap.className = "review-chips";
+
+      const maxChips = 20;
+      warnings.slice(0, maxChips).forEach((warn) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "review-chip";
+        btn.title = warn.reason;
+
+        const locPrefix =
+          warn.type === "cell"
+            ? `H${warn.row + 1}•C${warn.col + 1}: `
+            : warn.type === "header"
+            ? "Tiêu đề: "
+            : warn.type === "footer"
+            ? "Cuối trang: "
+            : "";
+
+        btn.textContent = `${locPrefix}"${warn.word}"`;
+
+        btn.addEventListener("click", () => {
+          if (warn.type === "cell") {
+            const td = tdMap.get(`${warn.row}:${warn.col}`);
+            if (td) {
+              td.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+              td.focus();
+              td.classList.add("cell-flash");
+              setTimeout(() => td.classList.remove("cell-flash"), 1400);
+            }
+          } else if (warn.type === "header" && headerTextarea) {
+            jumpToWordInTextarea(headerTextarea, warn.word);
+          } else if (warn.type === "footer" && footerTextarea) {
+            jumpToWordInTextarea(footerTextarea, warn.word);
+          } else if (mainTextarea) {
+            jumpToWordInTextarea(mainTextarea, warn.word);
+          }
+        });
+
+        chipRefs.push({ warn, btn });
+        chipsWrap.appendChild(btn);
+      });
+
+      if (warnings.length > maxChips) {
+        const more = document.createElement("span");
+        more.className = "review-chip";
+        more.style.cursor = "default";
+        more.textContent = `+${warnings.length - maxChips} vị trí khác`;
+        chipsWrap.appendChild(more);
+      }
+
+      strip.appendChild(chipsWrap);
+      card.appendChild(strip);
+    }
 
     const body = document.createElement("div");
     body.className = "page-card-body";
 
     const thumbWrap = document.createElement("div");
     thumbWrap.className = "page-thumb-wrap";
-    thumbWrap.title = "Nhấn để phóng to trang PDF gốc";
+    thumbWrap.title = "Nhấn để phóng to trang PDF gốc để đối chiếu";
 
     const thumbImg = document.createElement("img");
     thumbImg.src = page.previewDataUrl;
@@ -352,29 +501,33 @@
     contentCol.className = "page-card-content";
 
     if (page.table && Array.isArray(page.table.rows) && page.table.rows.length > 0) {
-      // Optional header text above table
       const headerInitial = (page.headerParagraphs || []).map((p) => p.text).join("\n");
       if (headerInitial) {
-        const headerEditor = document.createElement("textarea");
-        headerEditor.className = "page-editor page-editor-compact";
-        headerEditor.value = headerInitial;
-        headerEditor.setAttribute("aria-label", `Tiêu đề phía trên bảng trang ${page.pageNumber}`);
-        headerEditor.addEventListener("input", () => {
-          page.editedHeaderText = headerEditor.value;
+        headerTextarea = document.createElement("textarea");
+        headerTextarea.className = "page-editor page-editor-compact";
+        headerTextarea.value = headerInitial;
+        headerTextarea.setAttribute("aria-label", `Tiêu đề phía trên bảng trang ${page.pageNumber}`);
+        headerTextarea.addEventListener("input", () => {
+          page.editedHeaderText = headerTextarea.value;
           page.isEdited = true;
           editedTag.classList.remove("hidden");
+          const lower = headerTextarea.value.toLowerCase();
+          warnings.forEach((w) => {
+            if (w.type === "header" && !lower.includes(w.word.toLowerCase())) w.resolved = true;
+          });
+          refreshWarningChips();
           updateStats();
         });
-        contentCol.appendChild(headerEditor);
+        contentCol.appendChild(headerTextarea);
       }
 
-      // Live editable HTML table
       const tableWrap = document.createElement("div");
       tableWrap.className = "table-preview-wrap";
 
       const tbl = document.createElement("table");
       tbl.className = "preview-table";
       const tbody = document.createElement("tbody");
+      const cellMeta = page.table.cellMeta || [];
 
       page.table.rows.forEach((rowCells, rIdx) => {
         const tr = document.createElement("tr");
@@ -383,12 +536,34 @@
           td.contentEditable = "true";
           td.spellcheck = false;
           td.textContent = cellVal || "";
+
+          const meta = cellMeta[rIdx] && cellMeta[rIdx][cIdx];
+          if (meta && meta.warnings && meta.warnings.length > 0) {
+            td.classList.add("cell-needs-review");
+            const reasons = meta.warnings.map((w) => `"${w.word}" (${w.reason})`).join("; ");
+            td.title = `Cần soát lại: ${reasons}`;
+          }
+
           td.addEventListener("input", () => {
             page.table.rows[rIdx][cIdx] = td.innerText.replace(/\r\n/g, "\n").trim();
             page.isEdited = true;
             editedTag.classList.remove("hidden");
+
+            if (td.classList.contains("cell-needs-review")) {
+              td.classList.remove("cell-needs-review");
+              td.classList.add("cell-reviewed");
+            }
+
+            warnings.forEach((w) => {
+              if (w.type === "cell" && w.row === rIdx && w.col === cIdx) {
+                w.resolved = true;
+              }
+            });
+            refreshWarningChips();
             updateStats();
           });
+
+          tdMap.set(`${rIdx}:${cIdx}`, td);
           tr.appendChild(td);
         });
         tbody.appendChild(tr);
@@ -398,43 +573,54 @@
       tableWrap.appendChild(tbl);
       contentCol.appendChild(tableWrap);
 
-      // Optional footer text below table
       const footerInitial = (page.footerParagraphs || []).map((p) => p.text).join("\n");
       if (footerInitial) {
-        const footerEditor = document.createElement("textarea");
-        footerEditor.className = "page-editor page-editor-compact";
-        footerEditor.value = footerInitial;
-        footerEditor.setAttribute("aria-label", `Chú thích dưới bảng trang ${page.pageNumber}`);
-        footerEditor.addEventListener("input", () => {
-          page.editedFooterText = footerEditor.value;
+        footerTextarea = document.createElement("textarea");
+        footerTextarea.className = "page-editor page-editor-compact";
+        footerTextarea.value = footerInitial;
+        footerTextarea.setAttribute("aria-label", `Chú thích dưới bảng trang ${page.pageNumber}`);
+        footerTextarea.addEventListener("input", () => {
+          page.editedFooterText = footerTextarea.value;
           page.isEdited = true;
           editedTag.classList.remove("hidden");
+          const lower = footerTextarea.value.toLowerCase();
+          warnings.forEach((w) => {
+            if (w.type === "footer" && !lower.includes(w.word.toLowerCase())) w.resolved = true;
+          });
+          refreshWarningChips();
           updateStats();
         });
-        contentCol.appendChild(footerEditor);
+        contentCol.appendChild(footerTextarea);
       }
     } else {
-      const editor = document.createElement("textarea");
-      editor.className = "page-editor";
-      editor.value = page.rawText;
-      editor.placeholder =
+      mainTextarea = document.createElement("textarea");
+      mainTextarea.className = "page-editor";
+      mainTextarea.value = page.rawText;
+      mainTextarea.placeholder =
         "(Không tìm thấy văn bản trên trang này — bạn có thể nhập nội dung trực tiếp hoặc thử chế độ Bắt buộc OCR)";
-      editor.setAttribute("aria-label", `Nội dung trang ${page.pageNumber}`);
+      mainTextarea.setAttribute("aria-label", `Nội dung trang ${page.pageNumber}`);
 
-      editor.addEventListener("input", () => {
-        page.editedText = editor.value;
-        page.isEdited = editor.value !== page.rawText;
+      mainTextarea.addEventListener("input", () => {
+        page.editedText = mainTextarea.value;
+        page.isEdited = mainTextarea.value !== page.rawText;
         editedTag.classList.toggle("hidden", !page.isEdited);
+
+        const lower = mainTextarea.value.toLowerCase();
+        warnings.forEach((w) => {
+          if (w.type === "text" && !lower.includes(w.word.toLowerCase())) {
+            w.resolved = true;
+          }
+        });
+        refreshWarningChips();
         updateStats();
       });
 
-      contentCol.appendChild(editor);
+      contentCol.appendChild(mainTextarea);
     }
 
     body.appendChild(thumbWrap);
     body.appendChild(contentCol);
 
-    card.appendChild(head);
     card.appendChild(body);
     el.pagesContainer.appendChild(card);
   }
@@ -446,17 +632,9 @@
 
     const mode = getSelectedMode();
     const languages = getSelectedLanguages();
-    const useGemini = el.useGeminiToggle.checked;
-    const geminiApiKey = (el.geminiApiKeyInput.value || "").trim();
 
     if (mode !== "text" && languages.length === 0) {
       showAlert("error", "Vui lòng chọn ít nhất 1 ngôn ngữ OCR trước khi chuyển đổi.");
-      return;
-    }
-
-    if (mode !== "text" && useGemini && !geminiApiKey) {
-      showAlert("error", "Bạn đã bật AI OCR Gemini nhưng chưa dán API Key. Vui lòng dán API Key hoặc tắt tùy chọn AI OCR để dùng Tesseract miễn phí.");
-      el.geminiApiKeyInput.focus();
       return;
     }
 
@@ -491,8 +669,6 @@
           removeRedStamp: el.removeRedStampToggle.checked,
           detectTables: el.detectTablesToggle.checked,
           viSpellFix: el.viSpellFixToggle.checked,
-          useGemini,
-          geminiApiKey,
           includeImage: el.includeImageToggle.checked,
           signal: state.abortController.signal,
         },
@@ -511,18 +687,31 @@
       const elapsedSec = (performance.now() - state.startTime) / 1000;
       updateStats(elapsedSec);
 
+      const totalWarns = convertedPages.reduce(
+        (sum, p) => sum + (p.reviewWarnings || []).filter((w) => !w.resolved).length,
+        0
+      );
+
       setProgress(
         100,
         "Chuyển đổi hoàn tất!",
         `Đã xử lý ${convertedPages.length} trang trong ${elapsedSec.toFixed(1)} giây`
       );
       el.previewSubtitle.textContent =
-        "Bạn có thể sửa trực tiếp văn bản hoặc từng ô bảng bên dưới trước khi tải file Word (.docx)";
+        "Các vị trí nghi ngờ được đánh dấu vàng để bạn soát nhanh trước khi tải file Word (.docx)";
       el.exportActions.classList.remove("hidden");
-      showAlert(
-        "success",
-        `Hoàn tất! Đã chuyển đổi ${convertedPages.length} trang. Nhấn "Tải Word (.docx)" để lưu file.`
-      );
+
+      if (totalWarns > 0) {
+        showAlert(
+          "warning",
+          `Hoàn tất ${convertedPages.length} trang — có ${totalWarns} vị trí nghi ngờ được tô vàng bên phải để bạn đọc soát lại trước khi tải Word (.docx).`
+        );
+      } else {
+        showAlert(
+          "success",
+          `Hoàn tất! Đã chuyển đổi ${convertedPages.length} trang. Nhấn "Tải Word (.docx)" để lưu file.`
+        );
+      }
     } catch (err) {
       if (err && err.message === "CANCELLED") {
         await window.PdfConverter.terminateOcrWorker();
@@ -655,15 +844,6 @@
     el.modeRadios.forEach((r) => r.addEventListener("change", syncModeVisibility));
     el.langGrid.addEventListener("change", updateLanguageCounter);
 
-    el.useGeminiToggle.addEventListener("change", () => {
-      syncGeminiVisibility();
-      localStorage.setItem("pdf2word-use-gemini", el.useGeminiToggle.checked ? "1" : "0");
-    });
-
-    el.geminiApiKeyInput.addEventListener("input", () => {
-      localStorage.setItem("pdf2word-gemini-key", el.geminiApiKeyInput.value.trim());
-    });
-
     el.convertBtn.addEventListener("click", startConversion);
     el.cancelBtn.addEventListener("click", cancelConversion);
     el.downloadDocxBtn.addEventListener("click", downloadWordFile);
@@ -672,13 +852,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     initTheme();
-    const savedKey = localStorage.getItem("pdf2word-gemini-key");
-    if (savedKey) el.geminiApiKeyInput.value = savedKey;
-    if (localStorage.getItem("pdf2word-use-gemini") === "1" && savedKey) {
-      el.useGeminiToggle.checked = true;
-    }
     syncModeVisibility();
-    syncGeminiVisibility();
     updateLanguageCounter();
     bindEvents();
   });

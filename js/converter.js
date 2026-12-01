@@ -1153,171 +1153,65 @@
   }
 
   /**
-   * Optional high-accuracy Vision AI OCR using Google Gemini 2.5 Flash directly from browser (BYOK).
-   * Handles dense Vietnamese diacritics, handwritten numbers, red stamps, and multi-column tables (~99.9% accuracy).
+   * Collect words that need human proofreading from BOTH:
+   * 1. Tesseract word-level low confidence (< 74%)
+   * 2. Vietnamese OCR anomaly rules (stray symbols, glued words, broken glyphs)
    */
-  async function ocrPageWithGemini(sourceCanvas, apiKey, languages, signal) {
-    const dataUrl = sourceCanvas.toDataURL("image/jpeg", 0.9);
-    const base64Data = dataUrl.split(",")[1];
-    const langHint = languages && languages.length ? languages.join(", ") : "vie";
+  function collectReviewWarnings(data, cleanedText, expectVietnamese, meta) {
+    const warnings = [];
+    const seen = new Set();
 
-    const prompt = [
-      `Bạn là chuyên gia OCR tài liệu hành chính với độ chính xác tuyệt đối (ưu tiên ngôn ngữ: ${langHint}).`,
-      "Hãy đọc CHÍNH XÁC từng chữ, dấu tiếng Việt, số viết tay (kể cả phần bị con dấu đỏ đè lên) và giữ nguyên nội dung gốc, KHÔNG tóm tắt, KHÔNG bịa thêm chữ.",
-      "Quy tắc xuất JSON:",
-      "- Nếu trang có bảng biểu (kẻ ô/nhiều cột): đặt hasTable = true. Mọi văn bản phía trên bảng đưa vào headerParagraphs, mọi văn bản dưới bảng đưa vào footerParagraphs, và toàn bộ hàng/cột của bảng đưa vào tableRows (hàng đầu tiên là tiêu đề cột; mỗi ô dùng \\n để xuống dòng giữa các gạch đầu dòng). Ước lượng tỷ lệ phần trăm độ rộng từng cột vào tableColWidthsPct (tổng = 100).",
-      "- Nếu trang chỉ có văn bản thường (không có bảng): đặt hasTable = false, tableRows = [], tableColWidthsPct = [], và đưa toàn bộ đoạn văn vào bodyParagraphs (giữ đúng đánh số La Mã I., II., III., IV., các mục 1., 2., a), b), c) và các gạch đầu dòng).",
-      "- Đặt heading = 1 cho tiêu đề lớn/mục La Mã, heading = 2 cho tiêu đề phụ, heading = 0 cho đoạn văn bình thường.",
-      "- Đặt alignment là 'center', 'right', hoặc 'left'.",
-    ].join("\n");
-
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
-
-    const resp = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal,
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              { text: prompt },
-              {
-                inline_data: {
-                  mime_type: "image/jpeg",
-                  data: base64Data,
-                },
-              },
-            ],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.0,
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: "OBJECT",
-            properties: {
-              hasTable: { type: "BOOLEAN" },
-              headerParagraphs: {
-                type: "ARRAY",
-                items: {
-                  type: "OBJECT",
-                  properties: {
-                    text: { type: "STRING" },
-                    alignment: { type: "STRING" },
-                    heading: { type: "INTEGER" },
-                  },
-                  required: ["text"],
-                },
-              },
-              tableRows: {
-                type: "ARRAY",
-                items: {
-                  type: "ARRAY",
-                  items: { type: "STRING" },
-                },
-              },
-              tableColWidthsPct: {
-                type: "ARRAY",
-                items: { type: "NUMBER" },
-              },
-              bodyParagraphs: {
-                type: "ARRAY",
-                items: {
-                  type: "OBJECT",
-                  properties: {
-                    text: { type: "STRING" },
-                    alignment: { type: "STRING" },
-                    heading: { type: "INTEGER" },
-                  },
-                  required: ["text"],
-                },
-              },
-              footerParagraphs: {
-                type: "ARRAY",
-                items: {
-                  type: "OBJECT",
-                  properties: {
-                    text: { type: "STRING" },
-                    alignment: { type: "STRING" },
-                    heading: { type: "INTEGER" },
-                  },
-                  required: ["text"],
-                },
-              },
-            },
-            required: ["hasTable"],
-          },
-        },
-      }),
-    });
-
-    if (!resp.ok) {
-      let errMsg = `HTTP ${resp.status}`;
-      try {
-        const errJson = await resp.json();
-        errMsg = errJson?.error?.message || errMsg;
-      } catch (_) {}
-      throw new Error(`Lỗi Gemini API: ${errMsg}`);
+    // 1. Heuristic suspicious words on the final post-processed text
+    if (global.ViPostProcess && typeof global.ViPostProcess.findSuspiciousWords === "function") {
+      const suspicious = global.ViPostProcess.findSuspiciousWords(cleanedText, expectVietnamese);
+      for (const item of suspicious) {
+        const key = item.word.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          warnings.push({
+            ...meta,
+            word: item.word,
+            reason: item.reason,
+            confidence: null,
+            resolved: false,
+          });
+        }
+      }
     }
 
-    const json = await resp.json();
-    const textPart = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!textPart) {
-      throw new Error("Gemini API không trả về dữ liệu OCR cho trang này.");
+    // 2. Tesseract word-level low confidence (< 74%)
+    if (data && Array.isArray(data.blocks)) {
+      const cleanedLower = (cleanedText || "").toLowerCase();
+      for (const block of data.blocks) {
+        for (const para of block.paragraphs || []) {
+          for (const line of para.lines || []) {
+            for (const w of line.words || []) {
+              const rawWord = String(w.text || "").replace(/^[("'«„\-–—•▪*]+|[.,;:!?)}"'»]+$/g, "").trim();
+              if (!rawWord) continue;
+              const conf = typeof w.confidence === "number" ? Math.round(w.confidence) : 100;
+              const threshold = rawWord.length === 1 ? 60 : 74;
+              if (conf >= threshold) continue;
+              // Skip if our post-processor already fixed/removed this exact token
+              if (!cleanedLower.includes(rawWord.toLowerCase())) continue;
+
+              const key = rawWord.toLowerCase();
+              if (!seen.has(key)) {
+                seen.add(key);
+                warnings.push({
+                  ...meta,
+                  word: rawWord,
+                  reason: `Độ tin cậy thấp (${conf}%)`,
+                  confidence: conf,
+                  resolved: false,
+                });
+              }
+            }
+          }
+        }
+      }
     }
 
-    const parsed = JSON.parse(textPart);
-    const normalizePara = (p) => ({
-      heading: p.heading === 1 || p.heading === 2 || p.heading === 3 ? p.heading : null,
-      alignment: p.alignment === "center" || p.alignment === "right" ? p.alignment : "left",
-      text: String(p.text || "").trim(),
-      bold: p.heading === 1 || p.heading === 2 || p.heading === 3,
-      italics: false,
-    });
-
-    const headerParagraphs = (parsed.headerParagraphs || []).map(normalizePara).filter((p) => p.text);
-    const bodyParagraphs = (parsed.bodyParagraphs || []).map(normalizePara).filter((p) => p.text);
-    const footerParagraphs = (parsed.footerParagraphs || []).map(normalizePara).filter((p) => p.text);
-
-    if (parsed.hasTable && Array.isArray(parsed.tableRows) && parsed.tableRows.length > 0) {
-      const numCols = Math.max(1, ...parsed.tableRows.map((r) => (Array.isArray(r) ? r.length : 0)));
-      const normalizedRows = parsed.tableRows.map((r) => {
-        const row = Array.isArray(r) ? r.map((c) => String(c || "").trim()) : [];
-        while (row.length < numCols) row.push("");
-        return row.slice(0, numCols);
-      });
-
-      const colWidthsPct =
-        Array.isArray(parsed.tableColWidthsPct) && parsed.tableColWidthsPct.length === numCols
-          ? parsed.tableColWidthsPct
-          : Array(numCols).fill(100 / numCols);
-
-      const tablePlain = normalizedRows.map((r) => r.map((c) => c.replace(/\n/g, " ")).join(" | ")).join("\n");
-      const rawParts = [];
-      if (headerParagraphs.length) rawParts.push(headerParagraphs.map((p) => p.text).join("\n\n"));
-      if (tablePlain) rawParts.push(tablePlain);
-      if (footerParagraphs.length) rawParts.push(footerParagraphs.map((p) => p.text).join("\n\n"));
-
-      return {
-        paragraphs: [],
-        headerParagraphs,
-        footerParagraphs,
-        table: { colWidthsPct, rows: normalizedRows },
-        rawText: rawParts.join("\n\n"),
-        confidence: 99,
-      };
-    }
-
-    const allParagraphs = [...headerParagraphs, ...bodyParagraphs, ...footerParagraphs];
-    return {
-      paragraphs: allParagraphs,
-      headerParagraphs: [],
-      footerParagraphs: [],
-      table: null,
-      rawText: allParagraphs.map((p) => p.text).join("\n\n"),
-      confidence: 99,
-    };
+    return warnings;
   }
 
   /**
@@ -1326,13 +1220,14 @@
    * - Each table cell (r, c) -> descender-safe crop + rim scrub + smart STT digits mode + PSM 6 OCR
    * - Footer region below table -> structured paragraphs
    */
-  async function ocrPageWithTable(worker, ocrCanvas, grid, applyViFix, onCellProgress, checkCancelled) {
+  async function ocrPageWithTable(worker, ocrCanvas, grid, applyViFix, expectVietnamese, onCellProgress, checkCancelled) {
     const W = ocrCanvas.width;
     const H = ocrCanvas.height;
 
     const headerParagraphs = [];
     const footerParagraphs = [];
     const confidences = [];
+    const reviewWarnings = [];
 
     // 1. Header above table
     if (grid.tableY0 > 35) {
@@ -1345,8 +1240,13 @@
         parsed.paragraphs.forEach((p) => {
           p.text = postProcessText(p.text, applyViFix, false);
         });
-        headerParagraphs.push(...parsed.paragraphs.filter((p) => p.text));
-        if (typeof data.confidence === "number" && parsed.rawText) confidences.push(data.confidence);
+        const cleanHeader = parsed.paragraphs.filter((p) => p.text);
+        headerParagraphs.push(...cleanHeader);
+        const headerPlain = cleanHeader.map((p) => p.text).join("\n");
+        reviewWarnings.push(
+          ...collectReviewWarnings(data, headerPlain, expectVietnamese, { type: "header", row: null, col: null })
+        );
+        if (typeof data.confidence === "number" && headerPlain) confidences.push(data.confidence);
       }
     }
 
@@ -1364,11 +1264,13 @@
     await worker.setParameters({ tessedit_pageseg_mode: "6", tessedit_char_whitelist: "" });
 
     const rows = [];
+    const cellMeta = [];
     let processedCells = 0;
     let firstColIsIndex = false;
 
     for (let r = 0; r < numRows; r++) {
       const rowCells = [];
+      const rowMeta = [];
       const y0 = grid.rowYs[r];
       const y1 = grid.rowYs[r + 1];
 
@@ -1377,7 +1279,6 @@
         const x0 = grid.colXs[c];
         const x1 = grid.colXs[c + 1];
 
-        // Generous horizontal inset (clears vertical borders cleanly) + tight 2px vertical inset (protects q/y/g/p descenders)
         const insetX = Math.min(7, Math.max(4, Math.floor((x1 - x0) * 0.04)));
         const insetY = 2;
         const cw = Math.max(1, x1 - x0 - insetX * 2);
@@ -1386,7 +1287,7 @@
         const isSttBodyCell = r > 0 && c === 0 && firstColIsIndex;
         const cellUpscale = isSttBodyCell ? 1.0 : numCols >= 5 ? 1.3 : 1.0;
 
-        let cellCanvas = cropCanvasWithPadding(
+        const cellCanvas = cropCanvasWithPadding(
           ocrCanvas,
           x0 + insetX,
           y0 + insetY,
@@ -1398,22 +1299,52 @@
         );
 
         let cellText = "";
+        let cellConf = null;
+        let cellWarns = [];
 
         if (hasSignificantInk(cellCanvas, 190, 10)) {
           if (isSttBodyCell) {
-            // Trim tall white margins tightly around the single STT digit before PSM 7 numeric OCR
             const digitCanvas = trimCanvasToInk(cellCanvas, 28, 1.8);
             await worker.setParameters({ tessedit_pageseg_mode: "7", tessedit_char_whitelist: "0123456789.-" });
-            const { data } = await worker.recognize(digitCanvas);
+            const { data } = await worker.recognize(digitCanvas, {}, { blocks: true });
             await worker.setParameters({ tessedit_pageseg_mode: "6", tessedit_char_whitelist: "" });
             checkCancelled();
             cellText = cleanCellOcrText(data.text).replace(/[^0-9.-]/g, "").trim();
-            if (typeof data.confidence === "number" && cellText) confidences.push(data.confidence);
+            if (typeof data.confidence === "number" && cellText) {
+              cellConf = Math.round(data.confidence);
+              confidences.push(data.confidence);
+              if (cellConf < 78) {
+                cellWarns.push({
+                  type: "cell",
+                  row: r,
+                  col: c,
+                  word: cellText,
+                  reason: `Số STT tin cậy thấp (${cellConf}%)`,
+                  confidence: cellConf,
+                  resolved: false,
+                });
+              }
+            }
           } else {
-            const { data } = await worker.recognize(cellCanvas);
+            const { data } = await worker.recognize(cellCanvas, {}, { blocks: true });
             checkCancelled();
             cellText = postProcessText(cleanCellOcrText(data.text), applyViFix, true);
-            if (typeof data.confidence === "number" && cellText) confidences.push(data.confidence);
+            if (typeof data.confidence === "number" && cellText) {
+              cellConf = Math.round(data.confidence);
+              confidences.push(data.confidence);
+            }
+            cellWarns = collectReviewWarnings(data, cellText, expectVietnamese, { type: "cell", row: r, col: c });
+            if (cellConf !== null && cellConf < 76 && cellWarns.length === 0 && cellText) {
+              cellWarns.push({
+                type: "cell",
+                row: r,
+                col: c,
+                word: cellText.length > 26 ? cellText.slice(0, 26) + "…" : cellText,
+                reason: `Ô có độ tin cậy OCR thấp (${cellConf}%)`,
+                confidence: cellConf,
+                resolved: false,
+              });
+            }
           }
         }
 
@@ -1421,7 +1352,12 @@
           firstColIsIndex = true;
         }
 
+        if (cellWarns.length > 0) {
+          reviewWarnings.push(...cellWarns);
+        }
+
         rowCells.push(cellText);
+        rowMeta.push({ confidence: cellConf, warnings: cellWarns, resolved: false });
         processedCells++;
         if (typeof onCellProgress === "function") {
           onCellProgress(processedCells, totalCells, r + 1, numRows);
@@ -1429,6 +1365,7 @@
       }
 
       rows.push(rowCells);
+      cellMeta.push(rowMeta);
     }
 
     await worker.setParameters({ tessedit_pageseg_mode: "3", tessedit_char_whitelist: "" });
@@ -1452,8 +1389,13 @@
         parsed.paragraphs.forEach((p) => {
           p.text = postProcessText(p.text, applyViFix, false);
         });
-        footerParagraphs.push(...parsed.paragraphs.filter((p) => p.text));
-        if (typeof data.confidence === "number" && parsed.rawText) confidences.push(data.confidence);
+        const cleanFooter = parsed.paragraphs.filter((p) => p.text);
+        footerParagraphs.push(...cleanFooter);
+        const footerPlain = cleanFooter.map((p) => p.text).join("\n");
+        reviewWarnings.push(
+          ...collectReviewWarnings(data, footerPlain, expectVietnamese, { type: "footer", row: null, col: null })
+        );
+        if (typeof data.confidence === "number" && footerPlain) confidences.push(data.confidence);
       }
     }
 
@@ -1473,14 +1415,16 @@
       table: {
         colWidthsPct,
         rows,
+        cellMeta,
       },
+      reviewWarnings,
       confidence: avgConfidence,
       rawText: rawTextParts.join("\n\n"),
     };
   }
 
   /**
-   * Main conversion pipeline
+   * Main conversion pipeline (100% local in browser — free & unlimited)
    */
   async function convertPdfPages(pdfDoc, options, callbacks) {
     const pageNumbers = parsePageRange(options.pageRange, pdfDoc.numPages);
@@ -1488,12 +1432,12 @@
     const mode = options.mode || "auto";
     const languages = options.languages && options.languages.length > 0 ? options.languages : ["vie"];
     const langString = languages.join("+");
+    const expectVietnamese = languages.includes("vie");
     const ocrScale = Number(options.ocrScale) || 2.8;
     const preprocess = options.preprocess !== false;
     const removeRedStamp = options.removeRedStamp !== false;
     const detectTables = options.detectTables !== false;
-    const viSpellFix = options.viSpellFix !== false && languages.includes("vie");
-    const useGemini = Boolean(options.useGemini && options.geminiApiKey && options.geminiApiKey.trim());
+    const viSpellFix = options.viSpellFix !== false && expectVietnamese;
     const includeImage = Boolean(options.includeImage);
 
     const results = [];
@@ -1564,51 +1508,13 @@
           method: "text",
           methodNote: "",
           confidence: null,
+          reviewWarnings: [],
           paragraphs: digitalResult.paragraphs,
           headerParagraphs: [],
           footerParagraphs: [],
           table: null,
           rawText: digitalResult.rawText,
           editedText: digitalResult.rawText,
-          isEdited: false,
-          previewDataUrl,
-          imageBytes,
-          imageWidth,
-          imageHeight,
-        };
-      } else if (useGemini) {
-        // High-accuracy Vision AI OCR via user's own Gemini API key directly from browser
-        notify(
-          basePct + slicePct * 0.25,
-          `Trang ${pageNumber} (${idx + 1}/${total}): Đang OCR siêu chính xác bằng Gemini AI...`,
-          "Giữ nguyên ảnh màu để đọc chính xác cả dấu tiếng Việt, chữ viết tay và bảng biểu"
-        );
-
-        const aiRender = await renderPageToCanvas(page, 2.0);
-        checkCancelled();
-
-        const aiRes = await ocrPageWithGemini(
-          aiRender.canvas,
-          options.geminiApiKey,
-          languages,
-          options.signal
-        );
-        checkCancelled();
-
-        pageResult = {
-          pageNumber,
-          orientation,
-          method: "ocr",
-          methodNote: aiRes.table
-            ? `AI Gemini • Bảng ${aiRes.table.rows.length}×${aiRes.table.colWidthsPct.length}`
-            : "AI Gemini",
-          confidence: aiRes.confidence,
-          paragraphs: aiRes.paragraphs,
-          headerParagraphs: aiRes.headerParagraphs,
-          footerParagraphs: aiRes.footerParagraphs,
-          table: aiRes.table,
-          rawText: aiRes.rawText,
-          editedText: aiRes.rawText,
           isEdited: false,
           previewDataUrl,
           imageBytes,
@@ -1688,6 +1594,7 @@
             ocrCanvas,
             tableGrid,
             viSpellFix,
+            expectVietnamese,
             (doneCells, totalCells, curRow, totalRows) => {
               const cellFrac = doneCells / Math.max(1, totalCells);
               notify(
@@ -1705,6 +1612,7 @@
             method: "ocr",
             methodNote: `Bảng ${numRows}×${numCols}`,
             confidence: tableRes.confidence,
+            reviewWarnings: tableRes.reviewWarnings,
             paragraphs: [],
             headerParagraphs: tableRes.headerParagraphs,
             footerParagraphs: tableRes.footerParagraphs,
@@ -1729,6 +1637,11 @@
           const cleanedParagraphs = parsed.paragraphs.filter((p) => p.text);
           const cleanedRawText = cleanedParagraphs.map((p) => p.text).join("\n\n");
           const confidence = typeof data.confidence === "number" ? Math.round(data.confidence) : null;
+          const reviewWarnings = collectReviewWarnings(data, cleanedRawText, expectVietnamese, {
+            type: "text",
+            row: null,
+            col: null,
+          });
 
           pageResult = {
             pageNumber,
@@ -1736,6 +1649,7 @@
             method: "ocr",
             methodNote: autoOcrReason ? "Tự động OCR lại" : "",
             confidence,
+            reviewWarnings,
             paragraphs: cleanedParagraphs,
             headerParagraphs: [],
             footerParagraphs: [],
