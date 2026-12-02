@@ -1001,6 +1001,59 @@ html, body {
   min-height: 62px;
 }
 
+/* Extracted Embedded Images Strip inside Page Preview Card */
+.extracted-images-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.extracted-img-item {
+  position: relative;
+  width: 96px;
+  height: 68px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: #ffffff;
+  cursor: zoom-in;
+}
+
+.extracted-img-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.extracted-img-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.extracted-img-remove:hover {
+  background: var(--danger);
+}
+
 .table-preview-wrap {
   width: 100%;
   overflow-x: auto;

@@ -519,10 +519,37 @@
     };
   }
 
+  function buildEmbeddedImageParagraph(docx, img, isLandscape) {
+    if (!img || !img.bytes || !img.width || !img.height) return null;
+    const maxW = isLandscape ? 640 : 465; // fits comfortably inside NĐ30 A4 margins
+    const maxH = isLandscape ? 380 : 430;
+    const ratio = Math.min(1, maxW / img.width, maxH / img.height);
+    const targetW = Math.max(40, Math.round(img.width * ratio));
+    const targetH = Math.max(30, Math.round(img.height * ratio));
+
+    return new docx.Paragraph({
+      alignment: docx.AlignmentType.CENTER,
+      spacing: { before: 120, after: 140 },
+      children: [
+        new docx.ImageRun({
+          type: "jpg",
+          data: img.bytes,
+          transformation: {
+            width: targetW,
+            height: targetH,
+          },
+        }),
+      ],
+    });
+  }
+
   function buildPageChildren(docx, page, options, isLandscape, defaultBodyAlign, footnoteState) {
     const fontFamily = options.fontFamily || "Times New Roman";
     const baseSizePt = Number(options.fontSizePt) || 14;
     const includeImage = Boolean(options.includeImage);
+    const keepEmbeddedImages = options.keepEmbeddedImages !== false;
+    const embeddedImages =
+      keepEmbeddedImages && Array.isArray(page.embeddedImages) ? page.embeddedImages : [];
     const items = [];
 
     if (includeImage && page.imageBytes && page.imageWidth && page.imageHeight) {
@@ -601,12 +628,97 @@
           )
         );
       }
+    } else if (!page.isEdited && embeddedImages.length > 0 && Array.isArray(page.paragraphs)) {
+      // Interleave extracted PDF images and structured paragraphs in exact top-to-bottom PDF order
+      const sortedImgs = [...embeddedImages].sort((a, b) => (b.topY || 0) - (a.topY || 0));
+      let imgCursor = 0;
+
+      // Flush images placed above each paragraph chunk
+      const emitImgBeforeY = (paraTopY) => {
+        while (imgCursor < sortedImgs.length && (sortedImgs[imgCursor].topY || 0) > paraTopY) {
+          const imgPara = buildEmbeddedImageParagraph(docx, sortedImgs[imgCursor], isLandscape);
+          if (imgPara) items.push(imgPara);
+          imgCursor++;
+        }
+      };
+
+      // Group consecutive paragraphs that have no intervening image so footnote handling stays intact
+      const paraGroups = [];
+      let curGroup = [];
+      for (const p of page.paragraphs) {
+        const pTopY = typeof p.topY === "number" ? p.topY : typeof p.lastY === "number" ? p.lastY : 0;
+        const hasImgAbove = imgCursor < sortedImgs.length && (sortedImgs[imgCursor].topY || 0) > pTopY;
+        if (hasImgAbove) {
+          if (curGroup.length > 0) {
+            paraGroups.push({ type: "paras", list: curGroup });
+            curGroup = [];
+          }
+          while (imgCursor < sortedImgs.length && (sortedImgs[imgCursor].topY || 0) > pTopY) {
+            paraGroups.push({ type: "img", img: sortedImgs[imgCursor] });
+            imgCursor++;
+          }
+        }
+        curGroup.push(p);
+      }
+      if (curGroup.length > 0) {
+        paraGroups.push({ type: "paras", list: curGroup });
+      }
+      while (imgCursor < sortedImgs.length) {
+        paraGroups.push({ type: "img", img: sortedImgs[imgCursor] });
+        imgCursor++;
+      }
+
+      for (const grp of paraGroups) {
+        if (grp.type === "img") {
+          const imgPara = buildEmbeddedImageParagraph(docx, grp.img, isLandscape);
+          if (imgPara) items.push(imgPara);
+        } else {
+          items.push(
+            ...buildParagraphsFromStructured(
+              docx,
+              grp.list,
+              fontFamily,
+              baseSizePt,
+              defaultBodyAlign,
+              footnoteState,
+              false
+            )
+          );
+        }
+      }
+
+      // Suppress unused warning on helper
+      void emitImgBeforeY;
     } else {
       const pageParagraphs = page.isEdited
-        ? buildParagraphsFromPlainText(docx, page.editedText, fontFamily, baseSizePt, defaultBodyAlign, footnoteState, true)
-        : buildParagraphsFromStructured(docx, page.paragraphs, fontFamily, baseSizePt, defaultBodyAlign, footnoteState, true);
+        ? buildParagraphsFromPlainText(
+            docx,
+            page.editedText,
+            fontFamily,
+            baseSizePt,
+            defaultBodyAlign,
+            footnoteState,
+            embeddedImages.length === 0
+          )
+        : buildParagraphsFromStructured(
+            docx,
+            page.paragraphs,
+            fontFamily,
+            baseSizePt,
+            defaultBodyAlign,
+            footnoteState,
+            embeddedImages.length === 0
+          );
 
       items.push(...pageParagraphs);
+
+      // Keep extracted images even if the user edited the page's text
+      if (embeddedImages.length > 0) {
+        for (const img of embeddedImages) {
+          const imgPara = buildEmbeddedImageParagraph(docx, img, isLandscape);
+          if (imgPara) items.push(imgPara);
+        }
+      }
     }
 
     return items;

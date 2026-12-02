@@ -37,6 +37,7 @@
     fontSelect: document.getElementById("fontSelect"),
     fontSizeSelect: document.getElementById("fontSizeSelect"),
     alignSelect: document.getElementById("alignSelect"),
+    keepEmbeddedImagesToggle: document.getElementById("keepEmbeddedImagesToggle"),
     detectTablesToggle: document.getElementById("detectTablesToggle"),
     removeRedStampToggle: document.getElementById("removeRedStampToggle"),
     viSpellFixToggle: document.getElementById("viSpellFixToggle"),
@@ -443,6 +444,47 @@
       contentCol.appendChild(editor);
     }
 
+    // Show extracted embedded PDF photos (click to zoom, × to exclude any unwanted image before .docx export)
+    if (Array.isArray(page.embeddedImages) && page.embeddedImages.length > 0) {
+      const imgStrip = document.createElement("div");
+      imgStrip.className = "extracted-images-strip";
+
+      const renderStrip = () => {
+        imgStrip.innerHTML = "";
+        if (!page.embeddedImages.length) {
+          imgStrip.classList.add("hidden");
+          return;
+        }
+        page.embeddedImages.forEach((imgObj, imgIdx) => {
+          const item = document.createElement("div");
+          item.className = "extracted-img-item";
+          item.title = `Ảnh ${imgIdx + 1} tách từ trang ${page.pageNumber} — nhấn để phóng to`;
+
+          const im = document.createElement("img");
+          im.src = imgObj.dataUrl;
+          im.alt = `Ảnh ${imgIdx + 1} trang ${page.pageNumber}`;
+          im.addEventListener("click", () => openLightbox(imgObj.dataUrl, im.alt));
+
+          const rm = document.createElement("button");
+          rm.type = "button";
+          rm.className = "extracted-img-remove";
+          rm.textContent = "×";
+          rm.title = "Bỏ ảnh này khỏi file Word";
+          rm.addEventListener("click", (e) => {
+            e.stopPropagation();
+            page.embeddedImages.splice(imgIdx, 1);
+            renderStrip();
+          });
+
+          item.append(im, rm);
+          imgStrip.appendChild(item);
+        });
+      };
+
+      renderStrip();
+      contentCol.appendChild(imgStrip);
+    }
+
     body.appendChild(thumbWrap);
     body.appendChild(contentCol);
 
@@ -494,6 +536,7 @@
           preprocess: el.preprocessToggle.checked,
           removeRedStamp: el.removeRedStampToggle.checked,
           detectTables: el.detectTablesToggle.checked,
+          keepEmbeddedImages: el.keepEmbeddedImagesToggle.checked,
           viSpellFix: el.viSpellFixToggle.checked,
           includeImage: el.includeImageToggle.checked,
           signal: state.abortController.signal,
@@ -575,6 +618,7 @@
         fontSizePt: Number(el.fontSizeSelect.value) || 14,
         bodyAlignment: el.alignSelect.value || "justify",
         pageBreak: el.pageBreakToggle.checked,
+        keepEmbeddedImages: el.keepEmbeddedImagesToggle.checked,
         includeImage: el.includeImageToggle.checked,
       });
 

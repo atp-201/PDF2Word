@@ -947,6 +947,7 @@
           heading,
           alignment: line.alignment,
           fontSize: line.fontSize,
+          topY: line.y,
           lastY: line.y,
           lastWidth: line.lineWidth,
           text: line.text,
@@ -1498,6 +1499,164 @@
     return null;
   }
 
+  /* -------------------- Embedded PDF Image Extraction -------------------- */
+
+  function multiplyMatrix(m1, m2) {
+    return [
+      m1[0] * m2[0] + m1[2] * m2[1],
+      m1[1] * m2[0] + m1[3] * m2[1],
+      m1[0] * m2[2] + m1[2] * m2[3],
+      m1[1] * m2[2] + m1[3] * m2[3],
+      m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+      m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+    ];
+  }
+
+  function applyMatrixToPoint(m, x, y) {
+    return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+  }
+
+  /**
+   * Extract real embedded photos/figures from a PDF page along with their vertical PDF Y position
+   * so they can be interleaved cleanly between paragraphs in the generated Word document.
+   * Crops from a 2.0x rendered page canvas so JPEG, PNG, CMYK, SMask, clipped & tiled collage images
+   * always render identically to the original PDF.
+   */
+  async function extractEmbeddedImages(page) {
+    const OPS = global.pdfjsLib && global.pdfjsLib.OPS;
+    if (!OPS) return [];
+
+    const baseVp = page.getViewport({ scale: 1.0 });
+    const pageW = baseVp.width || 595;
+    const pageH = baseVp.height || 842;
+
+    let opList;
+    try {
+      opList = await page.getOperatorList();
+    } catch (_) {
+      return [];
+    }
+
+    const imageOps = new Set(
+      [
+        OPS.paintImageXObject,
+        OPS.paintJpegXObject,
+        OPS.paintInlineImageXObject,
+        OPS.paintImageXObjectRepeat,
+      ].filter((v) => typeof v === "number")
+    );
+
+    const stack = [];
+    let ctm = [1, 0, 0, 1, 0, 0];
+    const rawBoxes = [];
+
+    for (let i = 0; i < opList.fnArray.length; i++) {
+      const fn = opList.fnArray[i];
+      const args = opList.argsArray[i];
+
+      if (fn === OPS.save) {
+        stack.push(ctm.slice());
+      } else if (fn === OPS.restore) {
+        ctm = stack.pop() || [1, 0, 0, 1, 0, 0];
+      } else if (fn === OPS.transform && Array.isArray(args) && args.length >= 6) {
+        ctm = multiplyMatrix(ctm, args);
+      } else if (imageOps.has(fn)) {
+        const p0 = applyMatrixToPoint(ctm, 0, 0);
+        const p1 = applyMatrixToPoint(ctm, 1, 0);
+        const p2 = applyMatrixToPoint(ctm, 0, 1);
+        const p3 = applyMatrixToPoint(ctm, 1, 1);
+
+        const minX = Math.max(0, Math.min(p0[0], p1[0], p2[0], p3[0]));
+        const maxX = Math.min(pageW, Math.max(p0[0], p1[0], p2[0], p3[0]));
+        const minY = Math.max(0, Math.min(p0[1], p1[1], p2[1], p3[1]));
+        const maxY = Math.min(pageH, Math.max(p0[1], p1[1], p2[1], p3[1]));
+
+        const w = maxX - minX;
+        const h = maxY - minY;
+
+        // Ignore tiny decorative icons/lines and full-page scan backgrounds
+        if (w < 55 || h < 45) continue;
+        if (w > pageW * 0.94 && h > pageH * 0.92) continue;
+        // Ignore thin app footer watermarks at bottom 9% (e.g. "Chỉnh sửa bằng WPS Office")
+        if (maxY < pageH * 0.09 && h < 48) continue;
+
+        rawBoxes.push({ minX, minY, maxX, maxY });
+      }
+    }
+
+    if (rawBoxes.length === 0) return [];
+
+    // Merge overlapping or tightly tiled collage image boxes (gap <= 10pt)
+    const boxes = rawBoxes.map((b) => ({ ...b }));
+    let mergedAny = true;
+    const gapTol = 10;
+    while (mergedAny) {
+      mergedAny = false;
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          const a = boxes[i];
+          const b = boxes[j];
+          const overlapX = a.minX - gapTol <= b.maxX && b.minX - gapTol <= a.maxX;
+          const overlapY = a.minY - gapTol <= b.maxY && b.minY - gapTol <= a.maxY;
+          if (overlapX && overlapY) {
+            a.minX = Math.min(a.minX, b.minX);
+            a.minY = Math.min(a.minY, b.minY);
+            a.maxX = Math.max(a.maxX, b.maxX);
+            a.maxY = Math.max(a.maxY, b.maxY);
+            boxes.splice(j, 1);
+            mergedAny = true;
+            break;
+          }
+        }
+        if (mergedAny) break;
+      }
+    }
+
+    // Filter out any merged box that turned into a full-page background
+    const validBoxes = boxes
+      .filter((b) => !(b.maxX - b.minX > pageW * 0.94 && b.maxY - b.minY > pageH * 0.92))
+      .sort((a, b) => b.maxY - a.maxY); // Top-to-bottom in PDF coordinates
+
+    if (validBoxes.length === 0) return [];
+
+    // Render page at crisp 2.0x scale and crop exact image rectangles
+    const { canvas: hiCanvas, viewport: hiVp } = await renderPageToCanvas(page, 2.0);
+    const extracted = [];
+
+    for (const b of validBoxes) {
+      const rect = hiVp.convertToViewportRectangle([b.minX, b.minY, b.maxX, b.maxY]);
+      const vx0 = Math.max(0, Math.floor(Math.min(rect[0], rect[2])));
+      const vy0 = Math.max(0, Math.floor(Math.min(rect[1], rect[3])));
+      const vx1 = Math.min(hiCanvas.width, Math.ceil(Math.max(rect[0], rect[2])));
+      const vy1 = Math.min(hiCanvas.height, Math.ceil(Math.max(rect[1], rect[3])));
+      const cw = vx1 - vx0;
+      const ch = vy1 - vy0;
+      if (cw < 40 || ch < 35) continue;
+
+      const crop = document.createElement("canvas");
+      crop.width = cw;
+      crop.height = ch;
+      const cctx = crop.getContext("2d");
+      cctx.fillStyle = "#ffffff";
+      cctx.fillRect(0, 0, cw, ch);
+      cctx.drawImage(hiCanvas, vx0, vy0, cw, ch, 0, 0, cw, ch);
+
+      const bytes = await canvasToJpegBytes(crop, 0.88);
+      if (!bytes) continue;
+
+      extracted.push({
+        bytes,
+        dataUrl: crop.toDataURL("image/jpeg", 0.8),
+        width: cw,
+        height: ch,
+        topY: b.maxY,
+        bottomY: b.minY,
+      });
+    }
+
+    return extracted;
+  }
+
   /**
    * Detect a standalone printed page number at the top of a PDF page (e.g. "2", "3", "- 4 -")
    * and strip it from body paragraphs so Word can place it cleanly in the top-center Header
@@ -1539,6 +1698,7 @@
     const removeRedStamp = options.removeRedStamp !== false;
     const detectTables = options.detectTables !== false;
     const viSpellFix = options.viSpellFix !== false && expectVietnamese;
+    const keepEmbeddedImages = options.keepEmbeddedImages !== false;
     const includeImage = Boolean(options.includeImage);
 
     const results = [];
@@ -1605,15 +1765,18 @@
       if (!useOcr && digitalResult) {
         const topNum = extractTopPageNumber(digitalResult.paragraphs);
         const cleanRawText = topNum.remainingParagraphs.map((p) => p.text).join("\n\n");
+        const embeddedImages = keepEmbeddedImages ? await extractEmbeddedImages(page) : [];
+        checkCancelled();
         pageResult = {
           pageNumber,
           detectedPageNumber: topNum.detectedPageNumber,
           orientation,
           method: "text",
-          methodNote: "",
+          methodNote: embeddedImages.length ? `${embeddedImages.length} ảnh` : "",
           confidence: null,
           reviewWarnings: [],
           paragraphs: topNum.remainingParagraphs,
+          embeddedImages,
           headerParagraphs: [],
           footerParagraphs: [],
           table: null,
@@ -1948,6 +2111,7 @@
     const removeRedStamp = options.removeRedStamp !== false;
     const detectTables = options.detectTables !== false;
     const viSpellFix = options.viSpellFix !== false && expectVietnamese;
+    const keepEmbeddedImages = options.keepEmbeddedImages !== false;
     const includeImage = Boolean(options.includeImage);
 
     const results = [];
