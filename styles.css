@@ -1815,6 +1815,111 @@ html, body {
   box-shadow: 0 6px 22px rgba(15, 23, 42, 0.16);
 }
 
+/* ============================================================
+   PWA Offline & Install Controls
+   ============================================================ */
+
+.pwa-btn {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.pwa-btn:hover:not(:disabled) {
+  background: var(--surface-muted);
+  border-color: var(--accent);
+}
+
+.pwa-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.pwa-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.pwa-btn.primary:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.pwa-btn.offline-ready {
+  background: var(--success-soft);
+  border-color: color-mix(in srgb, var(--success) 35%, transparent);
+  color: var(--success);
+}
+
+.privacy-pill.is-offline {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.pwa-guide-card {
+  width: 100%;
+  max-width: 480px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+}
+
+.pwa-guide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.pwa-guide-head h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.pwa-guide-steps {
+  margin: 0 0 18px;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 0.86rem;
+  color: var(--text-secondary);
+}
+
+.pwa-guide-steps strong {
+  color: var(--text);
+}
+
+.pwa-guide-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+@media (max-width: 720px) {
+  .privacy-pill {
+    display: none;
+  }
+
+  .pwa-btn {
+    padding: 0 9px;
+    font-size: 0.74rem;
+  }
+}
+
 /* Responsive */
 @media (max-width: 980px) {
   .workspace {

@@ -13,30 +13,50 @@
   const PDFJS_WORKER_URL = `${PDFJS_CDN_BASE}/build/pdf.worker.min.js`;
 
   let workerConfigured = false;
+  let workerConfigPromise = null;
   let cachedOcrWorker = null;
   let cachedOcrLangs = "";
 
-  function ensurePdfJsConfigured() {
+  async function ensurePdfJsConfigured() {
     if (workerConfigured) return;
-    const pdfjsLib = global.pdfjsLib;
-    if (!pdfjsLib) {
-      throw new Error("Thư viện PDF.js chưa tải xong. Vui lòng kiểm tra kết nối mạng và tải lại trang.");
-    }
+    if (workerConfigPromise) return workerConfigPromise;
 
-    try {
-      const workerBlob = new Blob([`importScripts("${PDFJS_WORKER_URL}");`], {
-        type: "application/javascript",
-      });
-      pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(workerBlob);
-    } catch (_) {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL;
-    }
+    workerConfigPromise = (async () => {
+      const pdfjsLib = global.pdfjsLib;
+      if (!pdfjsLib) {
+        throw new Error("Thư viện PDF.js chưa tải xong. Vui lòng kiểm tra kết nối mạng và tải lại trang.");
+      }
 
-    workerConfigured = true;
+      // Fetch the worker JS through the Service Worker cache and wrap as a self-contained Blob
+      // so PDF.js works 100% offline without cross-origin or uncached importScripts calls.
+      try {
+        const resp = await fetch(PDFJS_WORKER_URL, { mode: "cors" });
+        if (resp && resp.ok) {
+          const workerCode = await resp.text();
+          const workerBlob = new Blob([workerCode], { type: "application/javascript" });
+          pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(workerBlob);
+          workerConfigured = true;
+          return;
+        }
+      } catch (_) {}
+
+      try {
+        const fallbackBlob = new Blob([`importScripts("${PDFJS_WORKER_URL}");`], {
+          type: "application/javascript",
+        });
+        pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(fallbackBlob);
+      } catch (_) {
+        pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL;
+      }
+
+      workerConfigured = true;
+    })();
+
+    return workerConfigPromise;
   }
 
   async function loadPdfDocument(arrayBuffer) {
-    ensurePdfJsConfigured();
+    await ensurePdfJsConfigured();
     const dataCopy = new Uint8Array(arrayBuffer.slice(0));
     const loadingTask = global.pdfjsLib.getDocument({
       data: dataCopy,
@@ -2138,11 +2158,35 @@
     return results;
   }
 
+  /**
+   * Pre-cache PDF.js worker + Tesseract.js v5 WASM core + Vietnamese traineddata
+   * so all 7 tools AND Vietnamese OCR work 100% offline.
+   */
+  async function prefetchOfflineAssets(onPercent) {
+    if (typeof onPercent === "function") onPercent(10);
+    await ensurePdfJsConfigured();
+    if (typeof onPercent === "function") onPercent(25);
+
+    if (global.Tesseract && global.Tesseract.createWorker) {
+      const worker = await global.Tesseract.createWorker("vie", 1, {
+        logger: (m) => {
+          if (m && typeof m.progress === "number" && typeof onPercent === "function") {
+            onPercent(Math.min(98, Math.round(25 + m.progress * 70)));
+          }
+        },
+      });
+      await worker.terminate();
+    }
+
+    if (typeof onPercent === "function") onPercent(100);
+  }
+
   global.PdfConverter = {
     loadPdfDocument,
     parsePageRange,
     convertPdfPages,
     convertImageFiles,
+    prefetchOfflineAssets,
     terminateOcrWorker,
   };
 })(window);
