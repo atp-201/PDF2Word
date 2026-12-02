@@ -3,7 +3,7 @@
  * Works seamlessly both at root (localhost) and subpath (/PDF2Word/ on GitHub Pages).
  */
 
-const APP_CACHE = "pdf2word-app-v1";
+const APP_CACHE = "pdf2word-app-v2";
 const CDN_CACHE = "pdf2word-cdn-v1";
 
 const APP_SHELL_ASSETS = [
@@ -21,6 +21,7 @@ const APP_SHELL_ASSETS = [
   "./js/pdf-tools.js",
   "./js/pdf-sign.js",
   "./js/pwa.js",
+  "./js/seasonal-effects.js",
   "./js/app.js",
 ];
 

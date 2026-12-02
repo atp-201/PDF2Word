@@ -2009,3 +2009,25 @@ html, body {
     max-width: 150px;
   }
 }
+
+/* Hiệu ứng hoa đào Tết */
+#petals-container {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9999;
+  overflow: hidden;
+}
+
+.petal {
+  position: absolute;
+  top: -14px;
+  background: radial-gradient(circle, #ff9dc4, #ff4f8b);
+  border-radius: 50% 0 50% 0;
+  animation: petal-fall linear forwards;
+}
+
+@keyframes petal-fall {
+  from { transform: translateY(-10px) rotate(0deg); }
+  to   { transform: translateY(105vh) rotate(360deg); }
+}
