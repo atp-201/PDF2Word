@@ -3,7 +3,7 @@
 Ứng dụng web tĩnh **100% chạy trên trình duyệt** (không cần server/backend, không giới hạn lượt) gồm **7 công cụ xử lý PDF hoàn chỉnh**:
 
 1. **PDF → Word (`.docx`)**: Chuyển PDF thường & PDF scan sang Word chuẩn thể thức A4 Nghị định 30 (lề Trên 2cm / Dưới 2cm / Trái 3cm / Phải 1,5cm, Times New Roman 14pt, đánh số trang trên giữa trống trang 1 & giữ số trang không liên tục, Footnote, OCR 10 ngôn ngữ, nhận diện bảng biểu & khổ ngang, lọc dấu đỏ).
-2. **Gộp PDF**: Ghép nhiều file PDF thành 1 file, kéo thả hoặc bấm ↑/↓ để đổi thứ tự ghép.
+2. **Gộp PDF & Word (`.docx`)**: Ghép nhiều file PDF và Word (`.docx`) thành 1 file PDF hoàn chỉnh, tự động chuyển trang Word sang khổ A4 (dọc/ngang), kéo thả hoặc bấm ↑/↓ để đổi thứ tự ghép và xem trước trước khi tải.
 3. **Tách PDF**: Tách theo nhiều nhóm trang (`1-2; 3-5; 6`), trích xuất 1 khoảng trang, hoặc tách lẻ từng trang ra file `.zip`.
 4. **Xóa trang PDF**: Chọn trực quan các trang cần xóa trên lưới xem trước hoặc nhập khoảng trang.
 5. **Xoay trang PDF**: Xoay riêng từng trang ±90° hoặc xoay đồng loạt toàn bộ tài liệu với xem trước trực tiếp.

@@ -22,8 +22,20 @@
     return file && (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"));
   }
 
+  function isDocx(file) {
+    return (
+      file &&
+      (file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+        file.name.toLowerCase().endsWith(".docx"))
+    );
+  }
+
   function stripPdfExt(name) {
     return (name || "document").replace(/\.pdf$/i, "");
+  }
+
+  function stripDocExt(name) {
+    return (name || "document").replace(/\.(pdf|docx)$/i, "");
   }
 
   function showAlert(el, type, msg) {
@@ -118,8 +130,238 @@
     return window.PDFLib;
   }
 
+  function canvasToJpegBytes(canvas, quality = 0.92) {
+    return new Promise((resolve, reject) => {
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            reject(new Error("Không thể xuất trang Word thành hình ảnh."));
+            return;
+          }
+          blob.arrayBuffer().then((buf) => resolve(new Uint8Array(buf)), reject);
+        },
+        "image/jpeg",
+        quality
+      );
+    });
+  }
+
+  /**
+   * Finds the whitest horizontal row near idealY so continuous multi-page Word sections
+   * do not slice right through the middle of a line of text.
+   */
+  function findSmartRowCut(canvas, idealY, minY) {
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return idealY;
+    const w = canvas.width;
+    const h = canvas.height;
+    const startY = Math.max(minY, idealY - 120);
+    const endY = Math.min(h - 1, idealY + 16);
+    if (endY <= startY) return idealY;
+
+    const bandH = endY - startY + 1;
+    const data = ctx.getImageData(0, startY, w, bandH).data;
+    const stepX = Math.max(1, Math.floor(w / 320));
+
+    let bestY = idealY;
+    let bestInk = Infinity;
+    for (let row = 0; row < bandH; row++) {
+      let darkPixels = 0;
+      const rowOffset = row * w * 4;
+      for (let x = 0; x < w; x += stepX) {
+        const i = rowOffset + x * 4;
+        if (data[i] < 240 || data[i + 1] < 240 || data[i + 2] < 240) {
+          darkPixels++;
+        }
+      }
+      const actualY = startY + row;
+      // Prefer completely blank row closest to idealY
+      const score = darkPixels * 1000 + Math.abs(idealY - actualY) * 0.25;
+      if (score < bestInk) {
+        bestInk = score;
+        bestY = actualY;
+      }
+    }
+    return bestY;
+  }
+
+  function isSliceMostlyBlank(canvas) {
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return false;
+    const { width: w, height: h } = canvas;
+    if (w === 0 || h === 0) return true;
+    const data = ctx.getImageData(0, 0, w, h).data;
+    const stepX = Math.max(1, Math.floor(w / 120));
+    const stepY = Math.max(1, Math.floor(h / 120));
+    let nonWhite = 0;
+    for (let y = 0; y < h; y += stepY) {
+      for (let x = 0; x < w; x += stepX) {
+        const i = (y * w + x) * 4;
+        if (data[i] < 242 || data[i + 1] < 242 || data[i + 2] < 242) {
+          nonWhite++;
+          if (nonWhite > 12) return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  async function appendDocxPagesToPdf(mergedPdfDoc, arrayBuffer) {
+    if (!window.DocxPreview || typeof window.DocxPreview.renderAsync !== "function") {
+      throw new Error("Thư viện đọc file Word (docx-preview) chưa tải xong. Vui lòng kiểm tra mạng và tải lại trang.");
+    }
+    if (typeof window.html2canvas !== "function") {
+      throw new Error("Thư viện chuyển trang Word sang PDF (html2canvas) chưa tải xong. Vui lòng kiểm tra mạng và tải lại trang.");
+    }
+
+    const host = document.createElement("div");
+    host.className = "docx-pdf-offscreen-host";
+    host.style.cssText =
+      "position:fixed;left:-14000px;top:0;width:max-content;background:#ffffff;color:#000000;opacity:1;pointer-events:none;z-index:-1;";
+
+    const cleanStyle = document.createElement("style");
+    cleanStyle.textContent = `
+      .docx-pdf-offscreen-host .docx-wrapper {
+        background: #ffffff !important;
+        padding: 0 !important;
+        margin: 0 !important;
+      }
+      .docx-pdf-offscreen-host section.docx {
+        box-shadow: none !important;
+        margin: 0 !important;
+        background: #ffffff !important;
+      }
+    `;
+    host.appendChild(cleanStyle);
+
+    const renderTarget = document.createElement("div");
+    host.appendChild(renderTarget);
+    document.body.appendChild(host);
+
+    let pagesAdded = 0;
+    try {
+      await window.DocxPreview.renderAsync(arrayBuffer.slice(0), renderTarget, null, {
+        className: "docx",
+        inWrapper: true,
+        ignoreWidth: false,
+        ignoreHeight: false,
+        ignoreFonts: false,
+        breakPages: true,
+        renderHeaders: true,
+        renderFooters: true,
+        renderFootnotes: true,
+        renderEndnotes: true,
+      });
+
+      // Wait for fonts & embedded images inside the rendered Word document
+      if (document.fonts && document.fonts.ready) {
+        await document.fonts.ready.catch(() => {});
+      }
+      const imgs = Array.from(renderTarget.querySelectorAll("img"));
+      await Promise.all(
+        imgs.map((img) =>
+          img.complete
+            ? Promise.resolve()
+            : new Promise((res) => {
+                img.onload = res;
+                img.onerror = res;
+                setTimeout(res, 2000);
+              })
+        )
+      );
+      await new Promise((res) => setTimeout(res, 60));
+
+      let sections = Array.from(renderTarget.querySelectorAll("section.docx"));
+      if (sections.length === 0) {
+        sections = [renderTarget];
+      }
+
+      for (const sec of sections) {
+        const rect = sec.getBoundingClientRect();
+        if (rect.width < 10 || rect.height < 10) continue;
+
+        // A4 Portrait at 96dpi is ~794px wide; A4 Landscape is ~1123px wide
+        const isLandscape = rect.width > 950 || (rect.width > rect.height * 1.08 && rect.height > 420);
+        const pageW = isLandscape ? 841.89 : 595.28;
+        const pageH = isLandscape ? 595.28 : 841.89;
+
+        const canvas = await window.html2canvas(sec, {
+          scale: 2,
+          backgroundColor: "#ffffff",
+          useCORS: true,
+          allowTaint: false,
+          logging: false,
+          scrollX: 0,
+          scrollY: 0,
+        });
+
+        if (canvas.width < 10 || canvas.height < 10) continue;
+
+        const idealSliceH = Math.round(canvas.width * (pageH / pageW));
+
+        if (canvas.height <= idealSliceH * 1.05) {
+          // Fits cleanly on a single A4 page
+          const jpgBytes = await canvasToJpegBytes(canvas, 0.92);
+          const jpgImg = await mergedPdfDoc.embedJpg(jpgBytes);
+          const pdfPage = mergedPdfDoc.addPage([pageW, pageH]);
+          const scale = Math.min(pageW / canvas.width, pageH / canvas.height);
+          const drawW = canvas.width * scale;
+          const drawH = canvas.height * scale;
+          const x = (pageW - drawW) / 2;
+          const y = pageH - drawH;
+          pdfPage.drawImage(jpgImg, { x, y, width: drawW, height: drawH });
+          pagesAdded++;
+        } else {
+          // Continuous tall section — slice into multiple A4 pages at clean whitespace lines
+          let curY = 0;
+          let sliceIndex = 0;
+          while (curY < canvas.height - 8) {
+            const remaining = canvas.height - curY;
+            let nextY;
+            if (remaining <= idealSliceH * 1.04) {
+              nextY = canvas.height;
+            } else {
+              const targetY = curY + idealSliceH;
+              nextY = findSmartRowCut(canvas, targetY, curY + Math.round(idealSliceH * 0.65));
+            }
+            const chunkH = Math.max(1, nextY - curY);
+
+            const sliceCanvas = document.createElement("canvas");
+            sliceCanvas.width = canvas.width;
+            sliceCanvas.height = idealSliceH;
+            const sCtx = sliceCanvas.getContext("2d");
+            sCtx.fillStyle = "#ffffff";
+            sCtx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
+            const drawChunkH = Math.min(chunkH, idealSliceH);
+            sCtx.drawImage(canvas, 0, curY, canvas.width, drawChunkH, 0, 0, canvas.width, drawChunkH);
+
+            // Skip trailing almost-empty overflow sliver
+            if (sliceIndex > 0 && remaining < idealSliceH * 0.25 && isSliceMostlyBlank(sliceCanvas)) {
+              break;
+            }
+
+            const jpgBytes = await canvasToJpegBytes(sliceCanvas, 0.92);
+            const jpgImg = await mergedPdfDoc.embedJpg(jpgBytes);
+            const pdfPage = mergedPdfDoc.addPage([pageW, pageH]);
+            pdfPage.drawImage(jpgImg, { x: 0, y: 0, width: pageW, height: pageH });
+            pagesAdded++;
+            curY = nextY;
+            sliceIndex++;
+          }
+        }
+      }
+    } finally {
+      host.remove();
+    }
+
+    if (pagesAdded === 0) {
+      throw new Error("Không tìm thấy nội dung trang nào trong file Word (.docx).");
+    }
+    return pagesAdded;
+  }
+
   /* ============================================================
-     1. MERGE PDF (Gộp file PDF)
+     1. MERGE PDF & DOCX (Gộp file PDF & Word thành 1 PDF)
      ============================================================ */
   function initMergeTool() {
     const dropZone = document.getElementById("mergeDropZone");
@@ -132,9 +374,13 @@
     const runBtn = document.getElementById("mergeRunBtn");
     const alertEl = document.getElementById("mergeAlert");
 
-    let items = []; // [{ id, name, size, bytes, pageCount }]
+    let items = []; // [{ id, type: 'pdf'|'docx', name, size, bytes, pageCount }]
     let nextId = 1;
     let dragSrcIdx = null;
+
+    function canRunMerge() {
+      return items.length >= 2 || (items.length === 1 && items[0].type === "docx");
+    }
 
     function render() {
       if (items.length === 0) {
@@ -145,9 +391,22 @@
 
       dropZone.classList.add("hidden");
       workspace.classList.remove("hidden");
-      const totalPages = items.reduce((s, it) => s + it.pageCount, 0);
-      summary.textContent = `${items.length} file PDF • Tổng ${totalPages} trang`;
-      runBtn.disabled = items.length < 2;
+
+      const pdfItems = items.filter((it) => it.type === "pdf");
+      const docxItems = items.filter((it) => it.type === "docx");
+      if (docxItems.length === 0) {
+        const totalPages = pdfItems.reduce((s, it) => s + it.pageCount, 0);
+        summary.textContent = `${items.length} file PDF • Tổng ${totalPages} trang`;
+      } else if (pdfItems.length === 0) {
+        summary.textContent = `${docxItems.length} file Word (.docx) • Tự động đổi sang PDF khi gộp`;
+      } else {
+        const pdfPages = pdfItems.reduce((s, it) => s + it.pageCount, 0);
+        summary.textContent = `${items.length} file (${pdfItems.length} PDF • ${pdfPages} trang, ${docxItems.length} Word)`;
+      }
+
+      runBtn.disabled = !canRunMerge();
+      runBtn.textContent =
+        items.length === 1 && items[0].type === "docx" ? "Đổi sang PDF & Xem trước" : "Gộp & Xem trước";
 
       listEl.innerHTML = "";
       items.forEach((item, idx) => {
@@ -179,13 +438,19 @@
           }
         });
 
+        const isWord = item.type === "docx";
+        const detailText = isWord
+          ? `${formatBytes(item.size)} • Word (.docx → PDF)`
+          : `${formatBytes(item.size)} • ${item.pageCount} trang`;
+
         const left = document.createElement("div");
         left.className = "merge-item-left";
         left.innerHTML = `
           <span class="merge-order-num">${idx + 1}</span>
+          <span class="merge-type-pill ${isWord ? "docx" : "pdf"}">${isWord ? "DOCX" : "PDF"}</span>
           <div class="file-meta">
             <div class="file-name" title="${item.name.replace(/"/g, "&quot;")}"></div>
-            <div class="file-details">${formatBytes(item.size)} • ${item.pageCount} trang</div>
+            <div class="file-details">${detailText}</div>
           </div>
         `;
         left.querySelector(".file-name").textContent = item.name;
@@ -233,28 +498,49 @@
 
     async function addFiles(files) {
       hideAlert(alertEl);
-      const pdfs = files.filter(isPdf);
-      if (!pdfs.length) {
-        showAlert(alertEl, "error", "Vui lòng chỉ chọn các tệp định dạng PDF (.pdf).");
+      const validFiles = files.filter((f) => isPdf(f) || isDocx(f));
+      const hasLegacyDoc = files.some((f) => f.name.toLowerCase().endsWith(".doc"));
+
+      if (!validFiles.length) {
+        if (hasLegacyDoc) {
+          showAlert(alertEl, "warning", "Định dạng Word cũ (.doc) chưa được hỗ trợ. Vui lòng lưu lại thành .docx hoặc PDF.");
+        } else {
+          showAlert(alertEl, "error", "Vui lòng chỉ chọn các tệp định dạng PDF (.pdf) hoặc Word (.docx).");
+        }
         return;
       }
 
       try {
         const { PDFDocument } = ensurePdfLib();
-        for (const f of pdfs) {
+        for (const f of validFiles) {
           const buf = await f.arrayBuffer();
-          const doc = await PDFDocument.load(buf.slice(0), { ignoreEncryption: true });
-          items.push({
-            id: nextId++,
-            name: f.name,
-            size: f.size,
-            bytes: buf,
-            pageCount: doc.getPageCount(),
-          });
+          if (isDocx(f)) {
+            items.push({
+              id: nextId++,
+              type: "docx",
+              name: f.name,
+              size: f.size,
+              bytes: buf,
+              pageCount: null,
+            });
+          } else {
+            const doc = await PDFDocument.load(buf.slice(0), { ignoreEncryption: true });
+            items.push({
+              id: nextId++,
+              type: "pdf",
+              name: f.name,
+              size: f.size,
+              bytes: buf,
+              pageCount: doc.getPageCount(),
+            });
+          }
+        }
+        if (hasLegacyDoc) {
+          showAlert(alertEl, "warning", "Đã bỏ qua tệp .doc cũ — chỉ hỗ trợ .docx và .pdf.");
         }
         render();
       } catch (err) {
-        showAlert(alertEl, "error", `Không thể đọc file PDF: ${err.message}`);
+        showAlert(alertEl, "error", `Không thể đọc tệp: ${err.message}`);
       }
     }
 
@@ -267,38 +553,52 @@
     });
 
     runBtn.addEventListener("click", async () => {
-      if (items.length < 2) {
-        showAlert(alertEl, "warning", "Cần ít nhất 2 file PDF để gộp.");
+      if (!canRunMerge()) {
+        showAlert(alertEl, "warning", "Cần ít nhất 2 file để gộp (hoặc 1 file Word .docx để đổi sang PDF).");
         return;
       }
       hideAlert(alertEl);
       runBtn.disabled = true;
-      const oldText = runBtn.textContent;
-      runBtn.textContent = "Đang gộp PDF...";
 
       try {
         const { PDFDocument } = ensurePdfLib();
         const merged = await PDFDocument.create();
 
-        for (const item of items) {
-          const src = await PDFDocument.load(item.bytes.slice(0), { ignoreEncryption: true });
-          const copied = await merged.copyPages(src, src.getPageIndices());
-          copied.forEach((p) => merged.addPage(p));
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          if (item.type === "docx") {
+            runBtn.textContent = `Đang chuyển Word (${i + 1}/${items.length})...`;
+            await appendDocxPagesToPdf(merged, item.bytes);
+          } else {
+            runBtn.textContent = `Đang gộp PDF (${i + 1}/${items.length})...`;
+            const src = await PDFDocument.load(item.bytes.slice(0), { ignoreEncryption: true });
+            const copied = await merged.copyPages(src, src.getPageIndices());
+            copied.forEach((p) => merged.addPage(p));
+          }
         }
 
         const outBytes = await merged.save();
-        const outName = `${stripPdfExt(items[0].name)}_gop-${items.length}-file.pdf`;
+        const outName =
+          items.length === 1 && items[0].type === "docx"
+            ? `${stripDocExt(items[0].name)}.pdf`
+            : `${stripDocExt(items[0].name)}_gop-${items.length}-file.pdf`;
+
         window.PdfPreviewModal.openSingle({
           bytes: outBytes,
           filename: outName,
           title: `Xem trước PDF đã gộp (${merged.getPageCount()} trang)`,
         });
-        showAlert(alertEl, "success", `Đã gộp xong ${items.length} file (${merged.getPageCount()} trang) — kiểm tra trong khung xem trước rồi bấm Tải xuống.`);
+        showAlert(
+          alertEl,
+          "success",
+          items.length === 1 && items[0].type === "docx"
+            ? `Đã chuyển file Word sang PDF (${merged.getPageCount()} trang) — kiểm tra trong khung xem trước rồi bấm Tải xuống.`
+            : `Đã gộp xong ${items.length} file (${merged.getPageCount()} trang) — kiểm tra trong khung xem trước rồi bấm Tải xuống.`
+        );
       } catch (err) {
-        showAlert(alertEl, "error", `Lỗi khi gộp PDF: ${err.message}`);
+        showAlert(alertEl, "error", `Lỗi khi gộp file: ${err.message}`);
       } finally {
-        runBtn.disabled = items.length < 2;
-        runBtn.textContent = oldText;
+        render();
       }
     });
   }

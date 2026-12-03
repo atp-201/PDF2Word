@@ -1294,6 +1294,25 @@ html, body {
   flex-shrink: 0;
 }
 
+.merge-type-pill {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 2px 7px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.merge-type-pill.pdf {
+  background: rgba(220, 38, 38, 0.12);
+  color: #dc2626;
+}
+
+.merge-type-pill.docx {
+  background: rgba(37, 99, 235, 0.14);
+  color: #2563eb;
+}
+
 .merge-item-actions {
   display: flex;
   align-items: center;

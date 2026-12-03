@@ -23,9 +23,12 @@
   <!-- Client-side Libraries (100% browser, zero backend required) -->
   <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/docx-preview@0.3.3/dist/docx-preview.min.js" defer></script>
+  <script src="js/docx-preview-alias.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/docx@9/dist/index.iife.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js" defer></script>
 
   <!-- App Scripts -->
   <script src="js/vi-postprocess.js" defer></script>
@@ -377,32 +380,32 @@
       </section>
     </div>
 
-    <!-- ==================== TOOL 2: MERGE PDF ==================== -->
+    <!-- ==================== TOOL 2: MERGE PDF & DOCX ==================== -->
     <div id="tool-merge" class="tool-view hidden">
       <section class="hero">
-        <h1>Gộp nhiều file <span class="text-accent">PDF</span> thành một</h1>
-        <p class="hero-subtitle">Chọn nhiều file PDF, kéo thả hoặc bấm mũi tên để sắp xếp thứ tự ghép, sau đó tải về 1 file PDF hoàn chỉnh.</p>
+        <h1>Gộp nhiều file <span class="text-accent">PDF &amp; Word (.docx)</span> thành PDF</h1>
+        <p class="hero-subtitle">Chọn nhiều file PDF hoặc Word (<code>.docx</code>), kéo thả hoặc bấm mũi tên để sắp xếp thứ tự ghép, sau đó xem trước và tải về 1 file PDF hoàn chỉnh.</p>
       </section>
 
       <section class="panel single-panel">
         <div id="mergeDropZone" class="drop-zone" role="button" tabindex="0">
-          <input id="mergeFileInput" type="file" accept=".pdf,application/pdf" multiple hidden />
+          <input id="mergeFileInput" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden />
           <div class="drop-zone-icon" aria-hidden="true">
             <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/>
               <path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/>
             </svg>
           </div>
-          <p class="drop-zone-title">Kéo thả nhiều file PDF vào đây</p>
-          <p class="drop-zone-sub">hoặc <span class="link-like">nhấn để chọn thêm file PDF</span></p>
-          <p class="drop-zone-hint">Có thể chọn nhiều lần để thêm tiếp file vào danh sách</p>
+          <p class="drop-zone-title">Kéo thả file PDF hoặc Word (.docx) vào đây</p>
+          <p class="drop-zone-sub">hoặc <span class="link-like">nhấn để chọn thêm file PDF / DOCX</span></p>
+          <p class="drop-zone-hint">Hỗ trợ ghép xen kẽ nhiều file <code>.pdf</code> và <code>.docx</code> thành 1 file PDF duy nhất</p>
         </div>
 
         <div id="mergeWorkspace" class="tool-body hidden">
           <div class="tool-toolbar">
-            <div id="mergeSummary" class="toolbar-summary">0 file • 0 trang</div>
+            <div id="mergeSummary" class="toolbar-summary">0 file</div>
             <div class="toolbar-actions">
-              <button id="mergeAddMoreBtn" class="btn-secondary-sm" type="button">+ Thêm file PDF</button>
+              <button id="mergeAddMoreBtn" class="btn-secondary-sm" type="button">+ Thêm PDF / DOCX</button>
               <button id="mergeClearBtn" class="btn-ghost-sm" type="button">Xóa tất cả</button>
               <button id="mergeRunBtn" class="btn-success-sm" type="button">Gộp &amp; Xem trước</button>
             </div>
