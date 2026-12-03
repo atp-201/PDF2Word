@@ -315,9 +315,157 @@
     }
   }
 
+  function parseThemeFonts(themeXml) {
+    const out = { major: "", minor: "" };
+    if (!themeXml) return out;
+    const majorMatch = themeXml.match(/<a:majorFont\b[\s\S]*?<a:latin\b[^>]*typeface="([^"]+)"/i);
+    const minorMatch = themeXml.match(/<a:minorFont\b[\s\S]*?<a:latin\b[^>]*typeface="([^"]+)"/i);
+    if (majorMatch && majorMatch[1]) out.major = majorMatch[1].trim();
+    if (minorMatch && minorMatch[1]) out.minor = minorMatch[1].trim();
+    return out;
+  }
+
+  function resolveThemeFontsInXml(xml, themeFonts) {
+    if (!themeFonts || (!themeFonts.major && !themeFonts.minor)) return xml;
+    return xml.replace(/<w:rFonts\b([^>]*)\/>/gi, (full, attrs) => {
+      let updated = attrs;
+      const pick = (themeVal) => {
+        if (!themeVal) return "";
+        return /^major/i.test(themeVal) ? themeFonts.major : themeFonts.minor;
+      };
+      if (!/\bw:ascii="/i.test(updated)) {
+        const m = updated.match(/\bw:asciiTheme="([^"]+)"/i);
+        const font = pick(m && m[1]);
+        if (font) updated += ` w:ascii="${font}"`;
+      }
+      if (!/\bw:hAnsi="/i.test(updated)) {
+        const m = updated.match(/\bw:hAnsiTheme="([^"]+)"/i);
+        const font = pick(m && m[1]);
+        if (font) updated += ` w:hAnsi="${font}"`;
+      }
+      if (!/\bw:cs="/i.test(updated)) {
+        const m = updated.match(/\bw:cstheme="([^"]+)"/i);
+        const font = pick(m && m[1]);
+        if (font) updated += ` w:cs="${font}"`;
+      }
+      if (!/\bw:eastAsia="/i.test(updated)) {
+        const m = updated.match(/\bw:eastAsiaTheme="([^"]+)"/i);
+        const font = pick(m && m[1]);
+        if (font) updated += ` w:eastAsia="${font}"`;
+      }
+      return `<w:rFonts${updated}/>`;
+    });
+  }
+
   /**
-   * Cleans OOXML quirks that docx-preview drops (smartTag, customXml, tracked changes)
-   * and extracts section metadata (titlePg, startPageNum) + tokenizes dynamic PAGE fields.
+   * Fixes two docx-preview OOXML layout bugs inside word/document.xml:
+   * 1) When <w:lastRenderedPageBreak/> appears at the start of a numbered paragraph (<w:numPr>),
+   *    docx-preview splits it into an empty numbered item ("1.") on the previous page and shifts
+   *    all following items (+1). Moving the page break into a non-numbered paragraph right before
+   *    prevents empty phantom numbers and off-by-one list numbering.
+   * 2) When a paragraph uses <w:tab/> without explicit <w:tabs>, inject Word's defaultTabStop
+   *    multiples (from word/settings.xml, default 720 twips) so leading tabs (e.g. "Kính gửi:")
+   *    align accurately with Word/WPS.
+   */
+  function normalizeDocumentXmlLayout(xml, defaultTabStopTwips) {
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(xml, "application/xml");
+      if (doc.getElementsByTagName("parsererror").length > 0) return xml;
+
+      const W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+      let changed = false;
+
+      const paragraphs = Array.from(doc.getElementsByTagName("*")).filter((el) => el.localName === "p");
+      for (const p of paragraphs) {
+        let pPr = null;
+        for (const ch of Array.from(p.childNodes)) {
+          if (ch.nodeType === 1 && ch.localName === "pPr") {
+            pPr = ch;
+            break;
+          }
+        }
+
+        // Fix 1: Move leading <w:lastRenderedPageBreak/> out of numbered paragraphs (<w:numPr>)
+        const hasNumPr = pPr && Array.from(pPr.childNodes).some((ch) => ch.nodeType === 1 && ch.localName === "numPr");
+        if (hasNumPr && p.parentNode) {
+          let foundBreak = null;
+          let seenContentBeforeBreak = false;
+
+          const walkRuns = Array.from(p.childNodes).filter((ch) => ch.nodeType === 1 && ch.localName === "r");
+          for (const r of walkRuns) {
+            for (const ch of Array.from(r.childNodes)) {
+              if (ch.nodeType !== 1) continue;
+              if (ch.localName === "lastRenderedPageBreak") {
+                foundBreak = ch;
+                break;
+              }
+              if (
+                (ch.localName === "t" && (ch.textContent || "").length > 0) ||
+                ch.localName === "drawing" ||
+                ch.localName === "pict" ||
+                ch.localName === "tab"
+              ) {
+                seenContentBeforeBreak = true;
+                break;
+              }
+            }
+            if (foundBreak || seenContentBeforeBreak) break;
+          }
+
+          if (foundBreak && !seenContentBeforeBreak) {
+            foundBreak.parentNode.removeChild(foundBreak);
+            const brP = doc.createElementNS(W_NS, "w:p");
+            const brPPr = doc.createElementNS(W_NS, "w:pPr");
+            const brSp = doc.createElementNS(W_NS, "w:spacing");
+            brSp.setAttributeNS(W_NS, "w:before", "0");
+            brSp.setAttributeNS(W_NS, "w:after", "0");
+            brSp.setAttributeNS(W_NS, "w:line", "20");
+            brSp.setAttributeNS(W_NS, "w:lineRule", "exact");
+            brPPr.appendChild(brSp);
+            brP.appendChild(brPPr);
+            const brR = doc.createElementNS(W_NS, "w:r");
+            brR.appendChild(doc.createElementNS(W_NS, "w:lastRenderedPageBreak"));
+            brP.appendChild(brR);
+            p.parentNode.insertBefore(brP, p);
+            changed = true;
+          }
+        }
+
+        // Fix 2: Inject defaultTabStop grid on paragraphs using <w:tab/> without explicit <w:tabs>
+        const hasTabRun = Array.from(p.getElementsByTagName("*")).some((el) => el.localName === "tab" && el.parentNode && el.parentNode.localName === "r");
+        if (hasTabRun) {
+          const hasExplicitTabs =
+            pPr && Array.from(pPr.childNodes).some((ch) => ch.nodeType === 1 && ch.localName === "tabs");
+          if (!hasExplicitTabs) {
+            if (!pPr) {
+              pPr = doc.createElementNS(W_NS, "w:pPr");
+              p.insertBefore(pPr, p.firstChild);
+            }
+            const tabsEl = doc.createElementNS(W_NS, "w:tabs");
+            const step = Math.max(360, defaultTabStopTwips || 720);
+            for (let k = 1; k <= 12; k++) {
+              const t = doc.createElementNS(W_NS, "w:tab");
+              t.setAttributeNS(W_NS, "w:val", "left");
+              t.setAttributeNS(W_NS, "w:pos", String(step * k));
+              tabsEl.appendChild(t);
+            }
+            pPr.appendChild(tabsEl);
+            changed = true;
+          }
+        }
+      }
+
+      return changed ? new XMLSerializer().serializeToString(doc) : xml;
+    } catch (_) {
+      return xml;
+    }
+  }
+
+  /**
+   * Cleans OOXML quirks that docx-preview drops (smartTag, customXml, tracked changes),
+   * resolves theme fonts from word/theme/theme1.xml, fixes page breaks on numbered lists,
+   * injects Word defaultTabStop stops, and extracts section metadata (titlePg, startPageNum, defaultFont).
    */
   async function preprocessDocxBuffer(arrayBuffer) {
     const meta = {
@@ -325,6 +473,7 @@
       hasFirstHeader: false,
       hasFirstFooter: false,
       startPageNum: 1,
+      defaultFont: "",
     };
 
     if (!window.JSZip) {
@@ -334,6 +483,46 @@
     try {
       const zip = await window.JSZip.loadAsync(arrayBuffer.slice(0));
       let modified = false;
+
+      // Read theme fonts (majorFont / minorFont) so w:asciiTheme / w:hAnsiTheme never drop to browser default
+      let themeFonts = { major: "", minor: "" };
+      const themeEntry = zip.file("word/theme/theme1.xml");
+      if (themeEntry) {
+        const themeXml = await themeEntry.async("string");
+        themeFonts = parseThemeFonts(themeXml);
+      }
+
+      // Read defaultTabStop from word/settings.xml (Word default is 720 twips = 0.5 inch)
+      let defaultTabStop = 720;
+      const settingsEntry = zip.file("word/settings.xml");
+      if (settingsEntry) {
+        const settingsXml = await settingsEntry.async("string");
+        const tabMatch = settingsXml.match(/<w:defaultTabStop\b[^>]*w:val="(\d+)"/i);
+        if (tabMatch) {
+          const v = parseInt(tabMatch[1], 10);
+          if (!Number.isNaN(v) && v >= 200 && v <= 3600) defaultTabStop = v;
+        }
+      }
+
+      // Read document default font from word/styles.xml (rPrDefault -> fallback to theme minorFont)
+      const stylesEntry = zip.file("word/styles.xml");
+      if (stylesEntry) {
+        let stylesXml = await stylesEntry.async("string");
+        const origStyles = stylesXml;
+        stylesXml = resolveThemeFontsInXml(stylesXml, themeFonts);
+        const rPrDef = stylesXml.match(/<w:rPrDefault\b[\s\S]*?<\/w:rPrDefault>/i);
+        if (rPrDef) {
+          const fMatch = rPrDef[0].match(/<w:rFonts\b[^>]*(?:w:ascii|w:hAnsi)="([^"]+)"/i);
+          if (fMatch && fMatch[1]) meta.defaultFont = fMatch[1].trim();
+        }
+        if (stylesXml !== origStyles) {
+          zip.file("word/styles.xml", stylesXml);
+          modified = true;
+        }
+      }
+      if (!meta.defaultFont && themeFonts.minor) {
+        meta.defaultFont = themeFonts.minor;
+      }
 
       const xmlPaths = Object.keys(zip.files).filter((p) =>
         /^word\/(document|header\d+|footer\d+|footnotes|endnotes)\.xml$/i.test(p)
@@ -366,6 +555,10 @@
         }
 
         xml = unwrapWordSpecialWrappers(xml);
+        xml = resolveThemeFontsInXml(xml, themeFonts);
+        if (/^word\/document\.xml$/i.test(path)) {
+          xml = normalizeDocumentXmlLayout(xml, defaultTabStop);
+        }
         if (/^word\/(header|footer)\d+\.xml$/i.test(path)) {
           xml = tokenizeHeaderFooterPageFields(xml);
         }
@@ -645,10 +838,14 @@
     try {
       const iframeDoc = iframe.contentDocument;
       const iframeWin = iframe.contentWindow;
+      const safeDefaultFont = (meta.defaultFont || "").replace(/["'<>\\;{}]/g, "").trim();
+      const baseFontCss = safeDefaultFont
+        ? `font-family:"${safeDefaultFont}",serif;`
+        : "";
       iframeDoc.open();
       iframeDoc.write(
         '<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"><style>' +
-          "html,body{margin:0;padding:0;background:#ffffff;color:#000000;}" +
+          `html,body{margin:0;padding:0;background:#ffffff;color:#000000;${baseFontCss}}` +
           ".docx-wrapper{background:#ffffff !important;padding:0 !important;margin:0 !important;align-items:flex-start !important;}" +
           "section.docx{box-shadow:none !important;margin:0 !important;background:#ffffff !important;overflow:visible !important;}" +
           "</style></head><body><div id=\"docxRenderRoot\"></div></body></html>"
