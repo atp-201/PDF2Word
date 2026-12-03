@@ -365,6 +365,7 @@
      ============================================================ */
   function initMergeTool() {
     const dropZone = document.getElementById("mergeDropZone");
+    const dropMoreZone = document.getElementById("mergeDropMoreZone");
     const fileInput = document.getElementById("mergeFileInput");
     const workspace = document.getElementById("mergeWorkspace");
     const summary = document.getElementById("mergeSummary");
@@ -377,6 +378,18 @@
     let items = []; // [{ id, type: 'pdf'|'docx', name, size, bytes, pageCount }]
     let nextId = 1;
     let dragSrcIdx = null;
+    let externalDragDepth = 0;
+
+    function isExternalFileDrag(e) {
+      if (dragSrcIdx !== null) return false;
+      const types = e.dataTransfer && e.dataTransfer.types ? Array.from(e.dataTransfer.types) : [];
+      return types.includes("Files");
+    }
+
+    function setExternalDragHighlight(active) {
+      workspace.classList.toggle("drag-over", active);
+      if (dropMoreZone) dropMoreZone.classList.toggle("drag-over", active);
+    }
 
     function canRunMerge() {
       return items.length >= 2 || (items.length === 1 && items[0].type === "docx");
@@ -424,14 +437,17 @@
           listEl.querySelectorAll(".drag-target").forEach((n) => n.classList.remove("drag-target"));
         });
         row.addEventListener("dragover", (e) => {
+          if (dragSrcIdx === null) return;
           e.preventDefault();
-          if (dragSrcIdx !== null && dragSrcIdx !== idx) row.classList.add("drag-target");
+          if (dragSrcIdx !== idx) row.classList.add("drag-target");
         });
         row.addEventListener("dragleave", () => row.classList.remove("drag-target"));
         row.addEventListener("drop", (e) => {
+          if (dragSrcIdx === null) return;
           e.preventDefault();
+          e.stopPropagation();
           row.classList.remove("drag-target");
-          if (dragSrcIdx !== null && dragSrcIdx !== idx) {
+          if (dragSrcIdx !== idx) {
             const [moved] = items.splice(dragSrcIdx, 1);
             items.splice(idx, 0, moved);
             render();
@@ -545,6 +561,52 @@
     }
 
     bindDropZone(dropZone, fileInput, addFiles);
+
+    if (dropMoreZone) {
+      dropMoreZone.addEventListener("click", () => fileInput.click());
+      dropMoreZone.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          fileInput.click();
+        }
+      });
+    }
+
+    // Allow dropping additional files anywhere onto the merge workspace (even over the list)
+    workspace.addEventListener("dragenter", (e) => {
+      if (!isExternalFileDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      externalDragDepth++;
+      setExternalDragHighlight(true);
+    });
+    workspace.addEventListener("dragover", (e) => {
+      if (!isExternalFileDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      setExternalDragHighlight(true);
+    });
+    workspace.addEventListener("dragleave", (e) => {
+      if (!isExternalFileDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      externalDragDepth = Math.max(0, externalDragDepth - 1);
+      if (externalDragDepth === 0) {
+        setExternalDragHighlight(false);
+      }
+    });
+    workspace.addEventListener("drop", (e) => {
+      if (!isExternalFileDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      externalDragDepth = 0;
+      setExternalDragHighlight(false);
+      if (e.dataTransfer?.files?.length) {
+        addFiles(Array.from(e.dataTransfer.files));
+      }
+    });
+
     addMoreBtn.addEventListener("click", () => fileInput.click());
     clearBtn.addEventListener("click", () => {
       items = [];

@@ -1313,6 +1313,27 @@ html, body {
   color: #2563eb;
 }
 
+.drop-zone-compact {
+  margin-top: 14px;
+  padding: 16px 18px;
+}
+
+.drop-zone-compact .drop-zone-title {
+  font-size: 0.92rem;
+  margin-bottom: 2px;
+}
+
+.drop-zone-compact .drop-zone-sub {
+  font-size: 0.8rem;
+  margin: 0;
+}
+
+#mergeWorkspace.drag-over {
+  border-radius: var(--radius-md);
+  outline: 2px dashed var(--accent);
+  outline-offset: 6px;
+}
+
 .merge-item-actions {
   display: flex;
   align-items: center;
