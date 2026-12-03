@@ -147,24 +147,24 @@
   }
 
   /**
-   * Finds the whitest horizontal row near idealY so continuous multi-page Word sections
-   * do not slice right through the middle of a line of text.
+   * Finds the cleanest inter-line whitespace gap at or above maxY so continuous multi-page Word sections
+   * never slice through text or separate Vietnamese diacritics from their base characters.
    */
-  function findSmartRowCut(canvas, idealY, minY) {
+  function findSmartRowCut(canvas, maxY, minY) {
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx) return idealY;
+    if (!ctx) return maxY;
     const w = canvas.width;
     const h = canvas.height;
-    const startY = Math.max(minY, idealY - 120);
-    const endY = Math.min(h - 1, idealY + 16);
-    if (endY <= startY) return idealY;
+    const endY = Math.min(h - 1, maxY);
+    const startY = Math.max(minY, endY - 180);
+    if (endY <= startY) return endY;
 
     const bandH = endY - startY + 1;
     const data = ctx.getImageData(0, startY, w, bandH).data;
     const stepX = Math.max(1, Math.floor(w / 320));
 
-    let bestY = idealY;
-    let bestInk = Infinity;
+    // Compute dark pixel count per row
+    const rowDark = new Int32Array(bandH);
     for (let row = 0; row < bandH; row++) {
       let darkPixels = 0;
       const rowOffset = row * w * 4;
@@ -174,11 +174,22 @@
           darkPixels++;
         }
       }
+      rowDark[row] = darkPixels;
+    }
+
+    // Score each candidate row using a 11-pixel vertical window (radius 5) so we only pick true inter-line gaps
+    let bestY = endY;
+    let bestScore = Infinity;
+    const radius = 5;
+    for (let row = radius; row < bandH - radius; row++) {
+      let windowDark = 0;
+      for (let k = -radius; k <= radius; k++) {
+        windowDark += rowDark[row + k];
+      }
       const actualY = startY + row;
-      // Prefer completely blank row closest to idealY
-      const score = darkPixels * 1000 + Math.abs(idealY - actualY) * 0.25;
-      if (score < bestInk) {
-        bestInk = score;
+      const score = windowDark * 1000 + (endY - actualY) * 0.25;
+      if (score < bestScore) {
+        bestScore = score;
         bestY = actualY;
       }
     }
@@ -199,63 +210,473 @@
         const i = (y * w + x) * 4;
         if (data[i] < 242 || data[i + 1] < 242 || data[i + 2] < 242) {
           nonWhite++;
-          if (nonWhite > 12) return false;
+          if (nonWhite > 10) return false;
         }
       }
     }
     return true;
   }
 
+  const PAGE_NUM_TOKEN = "__PDF2WORD_PAGE_NUM__";
+  const NUM_PAGES_TOKEN = "__PDF2WORD_NUM_PAGES__";
+
+  function unwrapWordSpecialWrappers(xml) {
+    return xml
+      .replace(/<w:smartTagPr\b[^>]*>[\s\S]*?<\/w:smartTagPr>/gi, "")
+      .replace(/<w:smartTagPr\b[^>]*\/>/gi, "")
+      .replace(/<\/?w:smartTag\b[^>]*>/gi, "")
+      .replace(/<w:customXmlPr\b[^>]*>[\s\S]*?<\/w:customXmlPr>/gi, "")
+      .replace(/<w:customXmlPr\b[^>]*\/>/gi, "")
+      .replace(/<\/?w:customXml\b[^>]*>/gi, "")
+      .replace(/<\/?w:ins\b[^>]*>/gi, "")
+      .replace(/<w:del\b[^>]*>[\s\S]*?<\/w:del>/gi, "");
+  }
+
+  function tokenizeHeaderFooterPageFields(xml) {
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(xml, "application/xml");
+      if (doc.getElementsByTagName("parsererror").length > 0) return xml;
+
+      let changed = false;
+
+      // 1) Simple fields: <w:fldSimple w:instr="PAGE ...">
+      const simpleFields = Array.from(doc.getElementsByTagName("*")).filter(
+        (el) => el.localName === "fldSimple"
+      );
+      for (const fld of simpleFields) {
+        const instr = fld.getAttribute("w:instr") || fld.getAttribute("instr") || "";
+        let token = null;
+        if (/\bNUMPAGES\b/i.test(instr)) token = NUM_PAGES_TOKEN;
+        else if (/\bPAGE\b/i.test(instr)) token = PAGE_NUM_TOKEN;
+        if (!token) continue;
+        const tNodes = Array.from(fld.getElementsByTagName("*")).filter((el) => el.localName === "t");
+        if (tNodes.length > 0) {
+          tNodes[0].textContent = token;
+          for (let i = 1; i < tNodes.length; i++) tNodes[i].textContent = "";
+          changed = true;
+        }
+      }
+
+      // 2) Complex fields: fldChar begin -> instrText -> fldChar separate -> cached <w:t> -> fldChar end
+      const paragraphs = Array.from(doc.getElementsByTagName("*")).filter((el) => el.localName === "p");
+      for (const p of paragraphs) {
+        let depth = 0;
+        let instr = "";
+        let inResult = false;
+        let resultToken = null;
+        let wroteToken = false;
+
+        const runs = Array.from(p.getElementsByTagName("*")).filter((el) => el.localName === "r");
+        for (const r of runs) {
+          const children = Array.from(r.childNodes);
+          for (const ch of children) {
+            if (ch.nodeType !== 1) continue;
+            const ln = ch.localName;
+            if (ln === "fldChar") {
+              const ft = ch.getAttribute("w:fldCharType") || ch.getAttribute("fldCharType") || "";
+              if (ft === "begin") {
+                depth++;
+                if (depth === 1) {
+                  instr = "";
+                  inResult = false;
+                  resultToken = null;
+                  wroteToken = false;
+                }
+              } else if (ft === "separate" && depth === 1) {
+                inResult = true;
+                if (/\bNUMPAGES\b/i.test(instr)) resultToken = NUM_PAGES_TOKEN;
+                else if (/\bPAGE\b/i.test(instr)) resultToken = PAGE_NUM_TOKEN;
+              } else if (ft === "end" && depth > 0) {
+                depth--;
+                if (depth === 0) {
+                  inResult = false;
+                  resultToken = null;
+                }
+              }
+            } else if (ln === "instrText" && depth === 1 && !inResult) {
+              instr += ch.textContent || "";
+            } else if (ln === "t" && depth === 1 && inResult && resultToken) {
+              if (!wroteToken) {
+                ch.textContent = resultToken;
+                wroteToken = true;
+              } else {
+                ch.textContent = "";
+              }
+              changed = true;
+            }
+          }
+        }
+      }
+
+      return changed ? new XMLSerializer().serializeToString(doc) : xml;
+    } catch (_) {
+      return xml;
+    }
+  }
+
+  /**
+   * Cleans OOXML quirks that docx-preview drops (smartTag, customXml, tracked changes)
+   * and extracts section metadata (titlePg, startPageNum) + tokenizes dynamic PAGE fields.
+   */
+  async function preprocessDocxBuffer(arrayBuffer) {
+    const meta = {
+      hasTitlePg: false,
+      hasFirstHeader: false,
+      hasFirstFooter: false,
+      startPageNum: 1,
+    };
+
+    if (!window.JSZip) {
+      return { buffer: arrayBuffer.slice(0), meta };
+    }
+
+    try {
+      const zip = await window.JSZip.loadAsync(arrayBuffer.slice(0));
+      let modified = false;
+
+      const xmlPaths = Object.keys(zip.files).filter((p) =>
+        /^word\/(document|header\d+|footer\d+|footnotes|endnotes)\.xml$/i.test(p)
+      );
+
+      for (const path of xmlPaths) {
+        const entry = zip.file(path);
+        if (!entry) continue;
+        let xml = await entry.async("string");
+        const orig = xml;
+
+        if (/^word\/document\.xml$/i.test(path)) {
+          // Inspect the document's section properties (first/default sectPr)
+          const sectPrMatches = xml.match(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/gi) || [];
+          const primarySect = sectPrMatches[0] || "";
+          if (/<w:titlePg\b(?![^>]*w:val="(?:0|false)")/i.test(primarySect)) {
+            meta.hasTitlePg = true;
+          }
+          if (/<w:headerReference\b[^>]*w:type="first"/i.test(primarySect)) {
+            meta.hasFirstHeader = true;
+          }
+          if (/<w:footerReference\b[^>]*w:type="first"/i.test(primarySect)) {
+            meta.hasFirstFooter = true;
+          }
+          const startMatch = primarySect.match(/<w:pgNumType\b[^>]*w:start="(\d+)"/i);
+          if (startMatch) {
+            const n = parseInt(startMatch[1], 10);
+            if (!Number.isNaN(n) && n >= 0) meta.startPageNum = n;
+          }
+        }
+
+        xml = unwrapWordSpecialWrappers(xml);
+        if (/^word\/(header|footer)\d+\.xml$/i.test(path)) {
+          xml = tokenizeHeaderFooterPageFields(xml);
+        }
+
+        if (xml !== orig) {
+          zip.file(path, xml);
+          modified = true;
+        }
+      }
+
+      const outBuf = modified ? await zip.generateAsync({ type: "arraybuffer" }) : arrayBuffer.slice(0);
+      return { buffer: outBuf, meta };
+    } catch (_) {
+      return { buffer: arrayBuffer.slice(0), meta };
+    }
+  }
+
+  function formatCssCounterValue(value, style) {
+    const s = (style || "decimal").trim().toLowerCase();
+    const n = Math.max(0, Math.floor(Number(value) || 0));
+    if (s === "none") return "";
+    if (s === "disc") return "•";
+    if (s === "circle") return "◦";
+    if (s === "square") return "▪";
+    if (s === "decimal-leading-zero") return n < 10 ? `0${n}` : String(n);
+    if (s === "lower-alpha" || s === "lower-latin") {
+      if (n <= 0) return String(n);
+      let v = n;
+      let out = "";
+      while (v > 0) {
+        v--;
+        out = String.fromCharCode(97 + (v % 26)) + out;
+        v = Math.floor(v / 26);
+      }
+      return out;
+    }
+    if (s === "upper-alpha" || s === "upper-latin") {
+      return formatCssCounterValue(n, "lower-alpha").toUpperCase();
+    }
+    if (s === "lower-roman" || s === "upper-roman") {
+      if (n <= 0 || n > 3999) return String(n);
+      const map = [
+        [1000, "m"], [900, "cm"], [500, "d"], [400, "cd"],
+        [100, "c"], [90, "xc"], [50, "l"], [40, "xl"],
+        [10, "x"], [9, "ix"], [5, "v"], [4, "iv"], [1, "i"],
+      ];
+      let v = n;
+      let out = "";
+      for (const [num, sym] of map) {
+        while (v >= num) {
+          out += sym;
+          v -= num;
+        }
+      }
+      return s === "upper-roman" ? out.toUpperCase() : out;
+    }
+    return String(n);
+  }
+
+  function applyCounterSpec(spec, counters, isReset) {
+    if (!spec || spec === "none") return;
+    const tokens = spec.trim().split(/\s+/);
+    let i = 0;
+    while (i < tokens.length) {
+      const name = tokens[i];
+      if (!name || name === "none") {
+        i++;
+        continue;
+      }
+      let num = isReset ? 0 : 1;
+      if (i + 1 < tokens.length && /^-?\d+$/.test(tokens[i + 1])) {
+        num = parseInt(tokens[i + 1], 10);
+        i += 2;
+      } else {
+        i += 1;
+      }
+      if (isReset) {
+        counters.set(name, num);
+      } else {
+        counters.set(name, (counters.has(name) ? counters.get(name) : 0) + num);
+      }
+    }
+  }
+
+  function evalCssContentString(contentVal, counters) {
+    if (!contentVal || contentVal === "none" || contentVal === "normal") return null;
+    if (!/counters?\s*\(/i.test(contentVal)) return null;
+
+    // Tokenize CSS content property: quoted strings + counter(name[, style]) + counters(name, sep[, style])
+    const tokenRe = /"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|counters\s*\(\s*([^,\s)]+)\s*,\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')(?:\s*,\s*([^)]+))?\s*\)|counter\s*\(\s*([^,\s)]+)(?:\s*,\s*([^)]+))?\s*\)/gi;
+    let out = "";
+    let matched = false;
+    let m;
+    while ((m = tokenRe.exec(contentVal)) !== null) {
+      matched = true;
+      if (m[1] !== undefined) {
+        out += m[1].replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16))).replace(/\\(.)/g, "$1");
+      } else if (m[2] !== undefined) {
+        out += m[2].replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16))).replace(/\\(.)/g, "$1");
+      } else if (m[3] !== undefined) {
+        const val = counters.has(m[3]) ? counters.get(m[3]) : 0;
+        out += formatCssCounterValue(val, m[6] || "decimal");
+      } else if (m[7] !== undefined) {
+        const val = counters.has(m[7]) ? counters.get(m[7]) : 0;
+        out += formatCssCounterValue(val, m[8] || "decimal");
+      }
+    }
+    return matched ? out : null;
+  }
+
+  /**
+   * Evaluates CSS counters (used by docx-preview for Word numbered lists like "1. Mục đích", "2. Yêu cầu")
+   * across the whole document and pins the resolved static strings onto each element's ::before pseudo-element
+   * so standalone per-section captures via modern-screenshot NEVER lose list numbers.
+   */
+  function materializeCssCounters(renderTarget, iframeDoc, iframeWin) {
+    const counters = new Map();
+    const cssRules = [];
+    let uid = 0;
+
+    const walker = iframeDoc.createTreeWalker(renderTarget, NodeFilter.SHOW_ELEMENT, null);
+    let el = renderTarget;
+    while (el) {
+      const cs = iframeWin.getComputedStyle(el);
+      if (cs.display !== "none") {
+        applyCounterSpec(cs.counterReset, counters, true);
+        applyCounterSpec(cs.counterIncrement, counters, false);
+
+        const beforeCs = iframeWin.getComputedStyle(el, "::before");
+        if (beforeCs && beforeCs.content && beforeCs.content !== "none" && beforeCs.content !== "normal") {
+          applyCounterSpec(beforeCs.counterReset, counters, true);
+          applyCounterSpec(beforeCs.counterIncrement, counters, false);
+
+          const resolved = evalCssContentString(beforeCs.content, counters);
+          if (resolved !== null) {
+            const id = String(++uid);
+            el.setAttribute("data-p2w-num", id);
+            const escaped = resolved
+              .replace(/\\/g, "\\\\")
+              .replace(/"/g, '\\"')
+              .replace(/\n/g, "\\A ");
+            cssRules.push(`[data-p2w-num="${id}"]::before{content:"${escaped}" !important;}`);
+          }
+        }
+      }
+      el = walker.nextNode();
+    }
+
+    if (cssRules.length > 0) {
+      const styleEl = iframeDoc.createElement("style");
+      styleEl.textContent = cssRules.join("\n");
+      iframeDoc.head.appendChild(styleEl);
+    }
+  }
+
+  function replaceTokensInElement(rootEl, pageNum, totalPages) {
+    const walker = rootEl.ownerDocument.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, null);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (!node.nodeValue) continue;
+      if (node.nodeValue.includes(PAGE_NUM_TOKEN) || node.nodeValue.includes(NUM_PAGES_TOKEN)) {
+        node.nodeValue = node.nodeValue
+          .split(PAGE_NUM_TOKEN)
+          .join(String(pageNum))
+          .split(NUM_PAGES_TOKEN)
+          .join(String(totalPages));
+      }
+    }
+  }
+
+  function preventTableRightOverflow(sec) {
+    const secRect = sec.getBoundingClientRect();
+    if (secRect.width < 100) return;
+
+    const tables = Array.from(sec.querySelectorAll("table"));
+    for (const tbl of tables) {
+      // Only adjust top-level tables (skip nested tables)
+      if (tbl.parentElement && tbl.parentElement.closest("table")) continue;
+      const tblRect = tbl.getBoundingClientRect();
+      const rightOverflow = tblRect.right - (secRect.right - 8);
+      if (rightOverflow <= 2) continue;
+
+      const availableLeft = tblRect.left - (secRect.left + 12);
+      if (availableLeft >= rightOverflow) {
+        // Slightly overhangs right margin (common with centered Word header tables) — shift left cleanly
+        const shift = Math.ceil(rightOverflow);
+        tbl.style.marginLeft = `${-shift}px`;
+      } else {
+        // Truly wider than page width — gently fit into page width so right-side text is never clipped
+        const maxW = Math.max(200, secRect.width - 24);
+        const scale = Math.min(1, maxW / tblRect.width);
+        if (scale < 0.995) {
+          tbl.style.transformOrigin = "top left";
+          tbl.style.transform = `scale(${scale.toFixed(4)})`;
+          const shiftLeft = Math.min(availableLeft, Math.max(0, tblRect.left - (secRect.left + 12)));
+          if (shiftLeft > 0) tbl.style.marginLeft = `${-Math.floor(shiftLeft)}px`;
+        }
+      }
+    }
+  }
+
+  async function captureSectionToCanvas(sec, iframe, scale = 2) {
+    const rect = sec.getBoundingClientRect();
+    const secW = Math.max(1, Math.ceil(rect.width));
+    const secH = Math.max(1, Math.ceil(rect.height));
+
+    // Ensure the isolated iframe viewport is larger than the section so nothing is clipped
+    iframe.style.width = `${Math.max(1400, secW + 120)}px`;
+    iframe.style.height = `${Math.max(2000, secH + 120)}px`;
+    await new Promise((res) => requestAnimationFrame(() => res()));
+
+    const hasText = (sec.innerText || "").trim().length > 0;
+    const hasImg = sec.querySelectorAll("img, svg, canvas").length > 0;
+
+    // Primary: native browser engine via modern-screenshot (preserves justify, CSS counters, tabs, tables)
+    if (window.modernScreenshot && typeof window.modernScreenshot.domToCanvas === "function") {
+      try {
+        const canvas = await window.modernScreenshot.domToCanvas(sec, {
+          scale,
+          width: secW,
+          height: secH,
+          backgroundColor: "#ffffff",
+          features: { removeControlCharacter: true },
+        });
+        if (canvas && canvas.width >= 10 && canvas.height >= 10) {
+          if ((!hasText && !hasImg) || !isSliceMostlyBlank(canvas)) {
+            return canvas;
+          }
+        }
+      } catch (_) {
+        // Fall through to html2canvas fallback
+      }
+    }
+
+    // Fallback: html2canvas
+    if (typeof window.html2canvas === "function") {
+      return await window.html2canvas(sec, {
+        scale,
+        width: secW,
+        height: secH,
+        windowWidth: secW,
+        windowHeight: secH,
+        backgroundColor: "#ffffff",
+        useCORS: true,
+        allowTaint: false,
+        logging: false,
+        scrollX: 0,
+        scrollY: 0,
+      });
+    }
+
+    throw new Error("Không tìm thấy thư viện xuất trang Word thành hình ảnh.");
+  }
+
   async function appendDocxPagesToPdf(mergedPdfDoc, arrayBuffer) {
     if (!window.DocxPreview || typeof window.DocxPreview.renderAsync !== "function") {
       throw new Error("Thư viện đọc file Word (docx-preview) chưa tải xong. Vui lòng kiểm tra mạng và tải lại trang.");
     }
-    if (typeof window.html2canvas !== "function") {
-      throw new Error("Thư viện chuyển trang Word sang PDF (html2canvas) chưa tải xong. Vui lòng kiểm tra mạng và tải lại trang.");
+    if (
+      !(window.modernScreenshot && typeof window.modernScreenshot.domToCanvas === "function") &&
+      typeof window.html2canvas !== "function"
+    ) {
+      throw new Error("Thư viện chuyển trang Word sang PDF chưa tải xong. Vui lòng kiểm tra mạng và tải lại trang.");
     }
 
-    const host = document.createElement("div");
-    host.className = "docx-pdf-offscreen-host";
-    host.style.cssText =
-      "position:fixed;left:-14000px;top:0;width:max-content;background:#ffffff;color:#000000;opacity:1;pointer-events:none;z-index:-1;";
+    // 1. Clean OOXML wrappers (smartTag/customXml/ins/del) & tokenize dynamic PAGE fields
+    const { buffer: cleanBuffer, meta } = await preprocessDocxBuffer(arrayBuffer);
 
-    const cleanStyle = document.createElement("style");
-    cleanStyle.textContent = `
-      .docx-pdf-offscreen-host .docx-wrapper {
-        background: #ffffff !important;
-        padding: 0 !important;
-        margin: 0 !important;
-      }
-      .docx-pdf-offscreen-host section.docx {
-        box-shadow: none !important;
-        margin: 0 !important;
-        background: #ffffff !important;
-      }
-    `;
-    host.appendChild(cleanStyle);
-
-    const renderTarget = document.createElement("div");
-    host.appendChild(renderTarget);
-    document.body.appendChild(host);
+    // 2. Mount an isolated iframe so NONE of our app's styles.css (line-height, font, dark mode, box-sizing) leak in
+    const iframe = document.createElement("iframe");
+    iframe.setAttribute("aria-hidden", "true");
+    iframe.style.cssText =
+      "position:fixed;left:-20000px;top:0;width:1400px;height:2400px;border:0;background:#ffffff;opacity:1;pointer-events:none;z-index:-1;";
+    document.body.appendChild(iframe);
 
     let pagesAdded = 0;
     try {
-      await window.DocxPreview.renderAsync(arrayBuffer.slice(0), renderTarget, null, {
+      const iframeDoc = iframe.contentDocument;
+      const iframeWin = iframe.contentWindow;
+      iframeDoc.open();
+      iframeDoc.write(
+        '<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"><style>' +
+          "html,body{margin:0;padding:0;background:#ffffff;color:#000000;}" +
+          ".docx-wrapper{background:#ffffff !important;padding:0 !important;margin:0 !important;align-items:flex-start !important;}" +
+          "section.docx{box-shadow:none !important;margin:0 !important;background:#ffffff !important;overflow:visible !important;}" +
+          "</style></head><body><div id=\"docxRenderRoot\"></div></body></html>"
+      );
+      iframeDoc.close();
+
+      const renderTarget = iframeDoc.getElementById("docxRenderRoot");
+
+      await window.DocxPreview.renderAsync(cleanBuffer, renderTarget, iframeDoc.head, {
         className: "docx",
         inWrapper: true,
         ignoreWidth: false,
         ignoreHeight: false,
         ignoreFonts: false,
         breakPages: true,
+        ignoreLastRenderedPageBreak: false,
+        experimental: true,
+        trimXmlDeclaration: true,
+        useBase64URL: true,
         renderHeaders: true,
         renderFooters: true,
         renderFootnotes: true,
         renderEndnotes: true,
       });
 
-      // Wait for fonts & embedded images inside the rendered Word document
-      if (document.fonts && document.fonts.ready) {
-        await document.fonts.ready.catch(() => {});
+      // Wait for fonts, embedded images, and experimental tab-stop layout pass
+      if (iframeDoc.fonts && iframeDoc.fonts.ready) {
+        await iframeDoc.fonts.ready.catch(() => {});
       }
       const imgs = Array.from(renderTarget.querySelectorAll("img"));
       await Promise.all(
@@ -265,18 +686,49 @@
             : new Promise((res) => {
                 img.onload = res;
                 img.onerror = res;
-                setTimeout(res, 2000);
+                setTimeout(res, 2500);
               })
         )
       );
-      await new Promise((res) => setTimeout(res, 60));
+      await new Promise((res) => setTimeout(res, 100));
 
-      let sections = Array.from(renderTarget.querySelectorAll("section.docx"));
+      // Materialize Word numbered list CSS counters across the entire document BEFORE per-section capture
+      materializeCssCounters(renderTarget, iframeDoc, iframeWin);
+
+      let sections = Array.from(renderTarget.querySelectorAll("section.docx")).filter((sec) => {
+        const r = sec.getBoundingClientRect();
+        return r.width >= 10 && r.height >= 10;
+      });
       if (sections.length === 0) {
         sections = [renderTarget];
       }
 
-      for (const sec of sections) {
+      const CAPTURE_SCALE = 2;
+      const totalWordSections = sections.length;
+
+      for (let secIdx = 0; secIdx < sections.length; secIdx++) {
+        const sec = sections[secIdx];
+
+        // Honor Word's differentFirstPageHeaderFooter (<w:titlePg/>)
+        if (secIdx === 0 && meta.hasTitlePg) {
+          if (!meta.hasFirstHeader) {
+            sec.querySelectorAll("header").forEach((h) => {
+              h.style.visibility = "hidden";
+            });
+          }
+          if (!meta.hasFirstFooter) {
+            sec.querySelectorAll("footer").forEach((f) => {
+              f.style.visibility = "hidden";
+            });
+          }
+        }
+
+        // Fill dynamic PAGE / NUMPAGES tokens for this page
+        replaceTokensInElement(sec, meta.startPageNum + secIdx, totalWordSections);
+
+        // Keep wide/centered tables inside the page boundary so right-side text is never clipped
+        preventTableRightOverflow(sec);
+
         const rect = sec.getBoundingClientRect();
         if (rect.width < 10 || rect.height < 10) continue;
 
@@ -285,59 +737,70 @@
         const pageW = isLandscape ? 841.89 : 595.28;
         const pageH = isLandscape ? 595.28 : 841.89;
 
-        const canvas = await window.html2canvas(sec, {
-          scale: 2,
-          backgroundColor: "#ffffff",
-          useCORS: true,
-          allowTaint: false,
-          logging: false,
-          scrollX: 0,
-          scrollY: 0,
-        });
-
-        if (canvas.width < 10 || canvas.height < 10) continue;
+        const canvas = await captureSectionToCanvas(sec, iframe, CAPTURE_SCALE);
+        if (!canvas || canvas.width < 10 || canvas.height < 10) continue;
 
         const idealSliceH = Math.round(canvas.width * (pageH / pageW));
 
-        if (canvas.height <= idealSliceH * 1.05) {
-          // Fits cleanly on a single A4 page
+        // When Word already split the document into per-page sections (lastRenderedPageBreak / pageBreak),
+        // minor browser-vs-Word line-height differences (~5-18%) should stay cleanly on 1 A4 page
+        // instead of creating ugly 1-2 line orphan pages that also desync printed page numbers.
+        const singlePageRatioLimit = totalWordSections > 1 ? 1.28 : 1.05;
+
+        if (canvas.height <= idealSliceH * singlePageRatioLimit) {
+          // Fits cleanly on a single A4 page (uniformly fit without clipping any bottom text)
           const jpgBytes = await canvasToJpegBytes(canvas, 0.92);
           const jpgImg = await mergedPdfDoc.embedJpg(jpgBytes);
           const pdfPage = mergedPdfDoc.addPage([pageW, pageH]);
-          const scale = Math.min(pageW / canvas.width, pageH / canvas.height);
-          const drawW = canvas.width * scale;
-          const drawH = canvas.height * scale;
+          const fitScale = Math.min(pageW / canvas.width, pageH / canvas.height);
+          const drawW = canvas.width * fitScale;
+          const drawH = canvas.height * fitScale;
           const x = (pageW - drawW) / 2;
           const y = pageH - drawH;
           pdfPage.drawImage(jpgImg, { x, y, width: drawW, height: drawH });
           pagesAdded++;
         } else {
-          // Continuous tall section — slice into multiple A4 pages at clean whitespace lines
+          // Continuous multi-page section (e.g. DOCX without lastRenderedPageBreak):
+          // Preserve real top & bottom margins on every sliced page and NEVER truncate bottom lines.
+          const cs = iframeWin.getComputedStyle(sec);
+          const rawPadTop = parseFloat(cs.paddingTop) || 56;
+          const rawPadBottom = parseFloat(cs.paddingBottom) || 56;
+          const marginTopPx = Math.min(Math.round(idealSliceH * 0.16), Math.max(48, Math.round(rawPadTop * CAPTURE_SCALE)));
+          const marginBottomPx = Math.min(Math.round(idealSliceH * 0.16), Math.max(48, Math.round(rawPadBottom * CAPTURE_SCALE)));
+
           let curY = 0;
           let sliceIndex = 0;
-          while (curY < canvas.height - 8) {
+          while (curY < canvas.height - 4) {
+            const destY = sliceIndex === 0 ? 0 : marginTopPx;
+            const maxChunkH = Math.max(200, idealSliceH - destY - marginBottomPx);
             const remaining = canvas.height - curY;
+
             let nextY;
-            if (remaining <= idealSliceH * 1.04) {
+            if (remaining <= maxChunkH) {
               nextY = canvas.height;
             } else {
-              const targetY = curY + idealSliceH;
-              nextY = findSmartRowCut(canvas, targetY, curY + Math.round(idealSliceH * 0.65));
+              nextY = findSmartRowCut(
+                canvas,
+                curY + maxChunkH,
+                curY + Math.round(maxChunkH * 0.65)
+              );
+              if (nextY <= curY + 20) nextY = curY + maxChunkH;
             }
-            const chunkH = Math.max(1, nextY - curY);
 
+            const chunkH = Math.max(1, nextY - curY);
             const sliceCanvas = document.createElement("canvas");
             sliceCanvas.width = canvas.width;
             sliceCanvas.height = idealSliceH;
             const sCtx = sliceCanvas.getContext("2d");
             sCtx.fillStyle = "#ffffff";
             sCtx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
-            const drawChunkH = Math.min(chunkH, idealSliceH);
-            sCtx.drawImage(canvas, 0, curY, canvas.width, drawChunkH, 0, 0, canvas.width, drawChunkH);
+            sCtx.drawImage(canvas, 0, curY, canvas.width, chunkH, 0, destY, canvas.width, chunkH);
 
-            // Skip trailing almost-empty overflow sliver
-            if (sliceIndex > 0 && remaining < idealSliceH * 0.25 && isSliceMostlyBlank(sliceCanvas)) {
-              break;
+            // Only skip an overflow sliver if it is truly blank white space (padding-bottom tail)
+            if (sliceIndex > 0 && isSliceMostlyBlank(sliceCanvas)) {
+              curY = nextY;
+              sliceIndex++;
+              continue;
             }
 
             const jpgBytes = await canvasToJpegBytes(sliceCanvas, 0.92);
@@ -351,7 +814,7 @@
         }
       }
     } finally {
-      host.remove();
+      iframe.remove();
     }
 
     if (pagesAdded === 0) {

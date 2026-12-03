@@ -3,8 +3,8 @@
  * Works seamlessly both at root (localhost) and subpath (/PDF2Word/ on GitHub Pages).
  */
 
-const APP_CACHE = "pdf2word-app-v4";
-const CDN_CACHE = "pdf2word-cdn-v2";
+const APP_CACHE = "pdf2word-app-v5";
+const CDN_CACHE = "pdf2word-cdn-v3";
 
 const APP_SHELL_ASSETS = [
   "./",
@@ -32,6 +32,7 @@ const CORE_CDN_ASSETS = [
   "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js",
   "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js",
   "https://cdn.jsdelivr.net/npm/docx-preview@0.3.3/dist/docx-preview.min.js",
+  "https://cdn.jsdelivr.net/npm/modern-screenshot@4.6.8/dist/index.min.js",
   "https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js",
   "https://cdn.jsdelivr.net/npm/docx@9/dist/index.iife.js",
   "https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js",
