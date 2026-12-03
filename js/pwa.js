@@ -10,6 +10,16 @@
   const OFFLINE_READY_KEY = "pdf2word-offline-ocr-ready-v1";
   let deferredInstallPrompt = null;
 
+  // Capture beforeinstallprompt immediately before DOMContentLoaded so fast repeat loads never miss it
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    const btn = document.getElementById("installAppBtn");
+    if (btn && !isStandaloneMode()) {
+      btn.classList.remove("hidden");
+    }
+  });
+
   function isStandaloneMode() {
     return (
       window.matchMedia("(display-mode: standalone)").matches ||
@@ -45,9 +55,9 @@
       `
       : `
         <ol class="pwa-guide-steps">
-          <li>Trên <strong>PC (Chrome / Edge)</strong>: Nhấn vào biểu tượng <strong>Cài đặt ứng dụng</strong> ở góc phải thanh địa chỉ (hoặc menu <code>⋮</code> → <em>Lưu và chia sẻ → Cài đặt trang dưới dạng ứng dụng</em>).</li>
+          <li>Trên <strong>PC (Chrome / Edge)</strong>: Nhấn vào biểu tượng <strong>Cài đặt ứng dụng</strong> ở góc phải thanh địa chỉ (hoặc menu <code>⋮</code> → <em>Truyền, lưu và chia sẻ → Cài đặt trang dưới dạng ứng dụng</em>).</li>
           <li>Trên <strong>Android (Chrome)</strong>: Nhấn menu <code>⋮</code> ở góc trên phải → chọn <strong>Cài đặt ứng dụng</strong> hoặc <strong>Thêm vào màn hình chính</strong>.</li>
-          <li>Để chạy <strong>OCR Tiếng Việt không cần mạng</strong>, nhớ bấm nút <strong>Tải dùng Offline</strong> 1 lần trước khi tắt Wi-Fi / 4G.</li>
+          <li><strong>Lưu ý</strong>: Nếu vừa bấm <code>Ctrl + F5</code>, hãy bấm <strong>F5 bình thường</strong> 1 lần để trình duyệt kích hoạt lại chế độ cài App (và không dùng cửa sổ Ẩn danh). Nếu đã cài sẵn trước đó, bạn có thể mở trực tiếp từ Desktop / Start Menu.</li>
         </ol>
       `;
 
@@ -113,14 +123,6 @@
         // Show install button so users on iOS or desktop always have an obvious install path
         installBtn.classList.remove("hidden");
       }
-
-      window.addEventListener("beforeinstallprompt", (e) => {
-        e.preventDefault();
-        deferredInstallPrompt = e;
-        if (!isStandaloneMode()) {
-          installBtn.classList.remove("hidden");
-        }
-      });
 
       window.addEventListener("appinstalled", () => {
         deferredInstallPrompt = null;
