@@ -3,7 +3,7 @@
  * Works seamlessly both at root (localhost) and subpath (/PDF2Word/ on GitHub Pages).
  */
 
-const APP_CACHE = "pdf2word-app-v7";
+const APP_CACHE = "pdf2word-app-v8";
 const CDN_CACHE = "pdf2word-cdn-v3";
 
 const APP_SHELL_ASSETS = [

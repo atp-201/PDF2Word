@@ -1134,6 +1134,16 @@ html, body {
   margin: 0;
 }
 
+.footer-brand a {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.footer-brand a:hover {
+  text-decoration: underline;
+}
+
 /* ============================================================
    7-Tool Navigation & PDF Toolkit Views
    ============================================================ */
