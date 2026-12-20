@@ -3,7 +3,7 @@
  * Works seamlessly both at root (localhost) and subpath (/PDF2Word/ on GitHub Pages).
  */
 
-const APP_CACHE = "pdf2word-app-v9";
+const APP_CACHE = "pdf2word-app-v10";
 const CDN_CACHE = "pdf2word-cdn-v3";
 
 const APP_SHELL_ASSETS = [
@@ -14,6 +14,8 @@ const APP_SHELL_ASSETS = [
   "./icons/icon-192.png",
   "./icons/icon-512.png",
   "./icons/icon.svg",
+  "./assets/santa-sleigh.webp",
+  "./assets/tet-lion-dance.webp",
   "./js/docx-preview-alias.js",
   "./js/vi-postprocess.js",
   "./js/docx-builder.js",
