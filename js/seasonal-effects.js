@@ -37,8 +37,8 @@
       if (diff >= -7 && diff <= 9) return "tet";
     }
 
-    // Giáng Sinh: 01/12 – 26/12
-    if (month === 12 && day >= 1 && day <= 26) return "noel";
+    // Giáng Sinh: 01/12 – 31/12
+    if (month === 12 && day >= 1 && day <= 31) return "noel";
     return null;
   }
 
